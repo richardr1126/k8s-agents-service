@@ -1,6 +1,7 @@
 from jobs.runner import (
     JobError,
     Run,
+    apply_stops,
     as_text,
     chat_thread,
     delete_jobs,
@@ -13,16 +14,19 @@ from jobs.runner import (
     save_job_file,
     setup_jobs,
     start,
+    stop_job,
     stop_jobs,
     store,
     sweep,
 )
-from jobs.store import Job
+from jobs.store import Job, StopBy
 
 __all__ = [
     "Job",
+    "apply_stops",
     "JobError",
     "Run",
+    "StopBy",
     "as_text",
     "chat_thread",
     "delete_jobs",
@@ -35,6 +39,7 @@ __all__ = [
     "save_job_file",
     "setup_jobs",
     "start",
+    "stop_job",
     "stop_jobs",
     "store",
     "sweep",

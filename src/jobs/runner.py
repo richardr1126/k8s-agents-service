@@ -4,6 +4,10 @@ Jobs survive restarts: each process heartbeats the jobs it runs, and sweeps for
 running jobs whose heartbeat stopped (their process died or was replaced by a
 deploy). A swept job whose workflow checkpointed a graph (`jobs.graphs`) is resumed
 from its last finished step; any other is marked stopped and its thread told.
+
+A job can be stopped (`stop_job`) by the user or the agent. The request is recorded
+with the job, so whichever process runs it stops it: at once when that's this one,
+else at its next stop check, a few seconds later.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import var_child_runnable_config
 
 from core import settings
-from jobs.store import Job, JobStore, MemoryJobStore, PostgresJobStore
+from jobs.store import Job, JobStore, MemoryJobStore, PostgresJobStore, StopBy
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +36,14 @@ _owned: set[str] = set()
 # Each job's task in this process, and jobs deleted while running (no outcome to record).
 _running: dict[str, asyncio.Task[Any]] = {}
 _deleted: set[str] = set()
+# Jobs being stopped in this process, and who asked.
+_stops: dict[str, StopBy] = {}
 _sweeper: asyncio.Task[Any] | None = None
 _stopping = False
 
 HEARTBEAT_SECONDS = 30
+# How often a process looks for stop requests for the jobs it runs.
+STOP_CHECK_SECONDS = 3
 # Comfortably longer than a heartbeat and a pod's shutdown grace period.
 STALE_SECONDS = 120
 STOPPED = "Stopped by a server restart."
@@ -106,18 +114,70 @@ async def stop_jobs() -> None:
     _owned.clear()
     _running.clear()  # a cancelled job's record task may never have started
     _deleted.clear()
+    _stops.clear()
 
 
 async def _heartbeat_and_sweep() -> None:
+    loop = asyncio.get_running_loop()
+    last = -float("inf")
     while True:
         try:
-            await _store.touch(sorted(_owned))
-            await sweep()
+            await apply_stops()
+            if loop.time() - last >= HEARTBEAT_SECONDS:
+                last = loop.time()
+                await _store.touch(sorted(_owned))
+                await sweep()
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Job heartbeat or sweep failed")
-        await asyncio.sleep(HEARTBEAT_SECONDS)
+        await asyncio.sleep(STOP_CHECK_SECONDS)
+
+
+async def apply_stops() -> None:
+    """Stops this process's jobs that someone asked to stop through another process."""
+    if _owned:
+        for job_id, by in (await _store.stops_requested(sorted(_owned))).items():
+            _cancel(job_id, by)
+
+
+def _cancel(job_id: str, by: StopBy) -> bool:
+    """Cancels a job running in this process; its outcome is recorded as stopped."""
+    task = _running.get(job_id)
+    if task is None or task.done():
+        return False
+    _stops.setdefault(job_id, by)
+    task.cancel()
+    return True
+
+
+async def _mark_stopped(job_id: str, by: StopBy) -> None:
+    # The agent knows of a stop it asked for, and a cascaded one is told with its parent;
+    # a stop from the user's card is told to the agent at the start of its next turn.
+    await _store.update(job_id, status="stopped", notified=by != "user")
+
+
+async def stop_job(job_id: str, user_id: str, *, by: StopBy) -> Job:
+    """Asks for one of the user's jobs to stop, with any jobs it started if it's a background
+    sub-agent. Returns the job as it is now. Stopping a job that has ended does nothing."""
+    job = await _store.get(job_id)
+    if job is None or job.user_id != user_id:
+        raise JobError(f"No job {job_id!r}.")
+    if job.status != "running":
+        return job
+    targets: list[tuple[Job, StopBy]] = [(job, by)]
+    # A background sub-agent's job records its thread as `agent`; its own jobs carry it too.
+    agent = job.args.get("agent")
+    if agent and job.thread_id:
+        targets += [
+            (child, "cascade")
+            for child in await _store.running_on(user_id, job.thread_id)
+            if child.agent == agent
+        ]
+    for target, who in targets:
+        if await _store.request_stop(target.id, who):
+            _cancel(target.id, who)
+    return await _store.get(job_id) or job
 
 
 async def sweep() -> list[str]:
@@ -125,6 +185,9 @@ async def sweep() -> list[str]:
     resumed = []
     for job in await _store.claim_stale(STALE_SECONDS):
         if job.id in _owned:
+            continue
+        if job.stop_requested:
+            await _mark_stopped(job.id, job.stop_requested)  # stopped while its process died
             continue
         try:
             ok = await _resume(job)
@@ -270,6 +333,9 @@ def _finish(
             if job_id in _deleted:
                 _deleted.discard(job_id)
                 return
+            if (by := _stops.pop(job_id, None)) is not None:
+                await _mark_stopped(job_id, by)
+                return  # told as described in `_mark_stopped`, not with a follow-up reply
             await _store.update(job_id, status="error", error="Cancelled.")
         except Exception as e:
             logger.exception("Job %s (%s) failed", job_id, label)

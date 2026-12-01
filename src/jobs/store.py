@@ -7,7 +7,10 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
-Status = Literal["running", "done", "error"]
+Status = Literal["running", "done", "error", "stopped"]
+# Who asked for a job to stop: the user (its card), the agent (`jobs stop`), or the
+# stopping of the background sub-agent that started it.
+StopBy = Literal["user", "agent", "cascade"]
 
 
 @dataclass
@@ -29,6 +32,8 @@ class Job:
     # The sub-agent that started it (its thread id in the chat, e.g. "research-1");
     # None for the main assistant. The job's end goes to whichever agent started it.
     agent: str | None = None
+    # Set when someone asks for the job to stop; the process running it stops it.
+    stop_requested: StopBy | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
@@ -51,6 +56,8 @@ class JobStore(Protocol):
     async def unnotified(self, user_id: str, thread_id: str) -> list[Job]: ...
     async def mark_notified(self, job_ids: list[str]) -> None: ...
     async def touch(self, job_ids: list[str]) -> None: ...
+    async def request_stop(self, job_id: str, by: StopBy) -> bool: ...
+    async def stops_requested(self, job_ids: list[str]) -> dict[str, StopBy]: ...
     async def claim_stale(self, stale_seconds: float) -> list[Job]: ...
     async def delete(
         self, *, thread_id: str | None = None, user_id: str | None = None
@@ -117,6 +124,20 @@ class MemoryJobStore:
             if job := self.jobs.get(job_id):
                 job.updated_at = datetime.now(UTC)
 
+    async def request_stop(self, job_id: str, by: StopBy) -> bool:
+        job = self.jobs.get(job_id)
+        if job is None or job.status != "running":
+            return False
+        job.stop_requested = job.stop_requested or by
+        return True
+
+    async def stops_requested(self, job_ids: list[str]) -> dict[str, StopBy]:
+        return {
+            j: job.stop_requested
+            for j in job_ids
+            if (job := self.jobs.get(j)) and job.status == "running" and job.stop_requested
+        }
+
     async def claim_stale(self, stale_seconds: float) -> list[Job]:
         cutoff = datetime.now(UTC) - timedelta(seconds=stale_seconds)
         claimed = [j for j in self.jobs.values() if j.status == "running" and j.updated_at < cutoff]
@@ -146,7 +167,7 @@ class MemoryJobStore:
 
 _COLUMNS = (
     "id, user_id, thread_id, workflow, args, status, progress, result, error, data, "
-    "notified, agent, created_at, updated_at"
+    "notified, agent, stop_requested, created_at, updated_at"
 )
 _JSON = {"args", "data"}
 
@@ -186,6 +207,9 @@ class PostgresJobStore:
             await conn.execute("ALTER TABLE assistant_jobs ALTER COLUMN notified SET DEFAULT false")
             await conn.execute("ALTER TABLE assistant_jobs ADD COLUMN IF NOT EXISTS agent text")
             await conn.execute(
+                "ALTER TABLE assistant_jobs ADD COLUMN IF NOT EXISTS stop_requested text"
+            )
+            await conn.execute(
                 "CREATE INDEX IF NOT EXISTS assistant_jobs_user ON assistant_jobs (user_id, status)"
             )
             await conn.execute(
@@ -213,7 +237,7 @@ class PostgresJobStore:
         async with self.pool.connection() as conn:
             await conn.execute(
                 f"INSERT INTO assistant_jobs ({_COLUMNS}) VALUES "
-                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                f"({', '.join(['%s'] * len(_COLUMNS.split(', ')))})",
                 [json.dumps(values[c]) if c in _JSON else values[c] for c in _COLUMNS.split(", ")],
             )
 
@@ -301,6 +325,29 @@ class PostgresJobStore:
                 "WHERE id = ANY(%s) AND status = 'running'",
                 [job_ids],
             )
+
+    async def request_stop(self, job_id: str, by: StopBy) -> bool:
+        """Asks for a running job to stop; False if it isn't running. The first asker counts."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE assistant_jobs SET stop_requested = coalesce(stop_requested, %s) "
+                "WHERE id = %s AND status = 'running' RETURNING id",
+                [by, job_id],
+            )
+            return await cur.fetchone() is not None
+
+    async def stops_requested(self, job_ids: list[str]) -> dict[str, StopBy]:
+        """Which of these running jobs someone has asked to stop, and who."""
+        if not job_ids:
+            return {}
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT id, stop_requested FROM assistant_jobs WHERE id = ANY(%s) "
+                "AND status = 'running' AND stop_requested IS NOT NULL",
+                [job_ids],
+            )
+            rows = await cur.fetchall()
+        return {row["id"]: row["stop_requested"] for row in rows}
 
     async def claim_stale(self, stale_seconds: float) -> list[Job]:
         """Running jobs with no heartbeat for `stale_seconds`, claimed for this process.

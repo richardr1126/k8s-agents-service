@@ -217,3 +217,19 @@ def test_skills_catalog(test_client, mock_settings) -> None:
     skills = {s["name"]: s for s in response.json()}
     assert skills["agent"]["workflows"][0]["ui"]["card"] == "subagent"
     assert "web search" in [w["id"] for w in skills["web"]["workflows"]]
+
+
+def test_stop_job(test_client, mock_settings, monkeypatch) -> None:
+    import asyncio
+
+    from jobs import runner
+    from jobs.store import Job, MemoryJobStore
+
+    mock_settings.AUTH_SECRET = None
+    store = MemoryJobStore()
+    monkeypatch.setattr(runner, "_store", store)
+    asyncio.run(store.create(Job(id="job-1", user_id="u1", thread_id="t1", workflow="w", args={})))
+    assert test_client.post("/jobs/job-1/stop", params={"user_id": "u2"}).status_code == 404
+    response = test_client.post("/jobs/job-1/stop", params={"user_id": "u1"})
+    assert response.status_code == 200 and response.json()["status"] == "running"
+    assert asyncio.run(store.get("job-1")).stop_requested == "user"

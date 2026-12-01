@@ -21,7 +21,8 @@ from agents.assistant import follow_ups
 from agents.assistant.focus import get_focuses
 from agents.tools import delete_web_collection
 from core import settings
-from jobs import delete_jobs, setup_jobs, stop_jobs
+from jobs import JobError, delete_jobs, setup_jobs, stop_jobs
+from jobs import stop_job as jobs_stop
 from jobs import store as jobs_store
 from memory import initialize_database, initialize_store
 from schema import (
@@ -420,6 +421,16 @@ async def get_job(job_id: str, user_id: str) -> dict[str, Any]:
     # While true, the assistant is replying to this job (or about to) on its thread.
     answering = job.status != "running" and follow_ups.busy(job.thread_id or "")
     return {**job.public(), "answering": answering}
+
+
+@router.post("/jobs/{job_id}/stop")
+async def stop_job(job_id: str, user_id: str) -> dict[str, Any]:
+    """Stops one of the user's running jobs; the job as it is now."""
+    try:
+        job = await jobs_stop(job_id, user_id, by="user")
+    except JobError:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {**job.public(), "answering": False}
 
 
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")

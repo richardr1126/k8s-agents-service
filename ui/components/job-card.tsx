@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangleIcon, CheckCircle2Icon, ChevronDownIcon, HourglassIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangleIcon, CheckCircle2Icon, ChevronDownIcon, CircleStopIcon, HourglassIcon, SquareIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useChat } from "@/components/custom-runtime-provider";
 import { MarkdownString } from "@/components/assistant-ui/markdown-string";
@@ -17,7 +17,9 @@ export type Job = {
   id: string;
   workflow: string;
   thread_id: string | null;
-  status: "running" | "done" | "error";
+  status: "running" | "done" | "error" | "stopped";
+  /** Someone asked for it to stop; it stops within a few seconds. */
+  stop_requested?: "user" | "agent" | "cascade" | null;
   progress: string;
   result: string | null;
   error: string | null;
@@ -71,8 +73,20 @@ async function fetchJob(id: string): Promise<Job> {
   return (await res.json()) as Job;
 }
 
-/** A background job: live progress while it runs, then its result. */
+async function stopJob(id: string): Promise<Job> {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/stop`, { method: "POST", cache: "no-store" });
+  if (!res.ok) throw new Error(res.status === 404 ? "This job is gone." : "Couldn't stop the job.");
+  return (await res.json()) as Job;
+}
+
+function elapsedText(job: Job): string {
+  const s = Math.max(0, Math.round((Date.parse(job.updated_at) - Date.parse(job.created_at)) / 1000));
+  return s < 90 ? `${s}s` : `${Math.round(s / 60)} min`;
+}
+
+/** A background job: live progress while it runs, with a stop button, then its result. */
 export function JobCard({ id, title }: { id: string; title: string }) {
+  const queryClient = useQueryClient();
   const settle = useRef(SETTLE_POLLS);
   const { data: job, error } = useQuery({
     queryKey: ["job", id],
@@ -91,44 +105,70 @@ export function JobCard({ id, title }: { id: string; title: string }) {
     retry: 1,
   });
   useFollowUp(job);
+  const stop = useMutation({
+    mutationFn: () => stopJob(id),
+    onSuccess: (updated) => queryClient.setQueryData(["job", id], updated),
+  });
   const [open, setOpen] = useState<boolean | null>(null);
   const status = error ? "error" : (job?.status ?? "running");
   const expanded = open ?? status === "done";
-  const elapsed = job ? Math.max(0, Math.round((Date.parse(job.updated_at) - Date.parse(job.created_at)) / 1000)) : 0;
+  const stopping = status === "running" && Boolean(job?.stop_requested || stop.isPending || stop.isSuccess);
 
   return (
     <div className="overflow-hidden rounded-lg border border-border/70 text-sm">
-      <button
-        type="button"
-        onClick={() => setOpen(!expanded)}
-        aria-expanded={expanded}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/40"
-      >
-        {status === "running" ? (
-          <HourglassIcon className="text-brand size-4 shrink-0" />
-        ) : status === "done" ? (
-          <CheckCircle2Icon className="size-4 shrink-0 text-green-600 dark:text-green-400" />
-        ) : (
-          <AlertTriangleIcon className="text-destructive size-4 shrink-0" />
-        )}
-        <span className="shrink-0 font-medium">{title}</span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">
-          {error
-            ? error.message
-            : status === "running"
-              ? `${(job?.progress ?? "Starting").replace(/…$/, "")}…`
-              : status === "error"
-                ? (job?.error ?? "Failed")
-                : `Done in ${elapsed < 90 ? `${elapsed}s` : `${Math.round(elapsed / 60)} min`}`}
-        </span>
-        <span className="ml-auto flex shrink-0 items-center pl-1 text-muted-foreground">
+      <div className="flex min-w-0 items-center transition-colors hover:bg-muted/40">
+        <button
+          type="button"
+          onClick={() => setOpen(!expanded)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 py-2 pl-3 text-left"
+        >
           {status === "running" ? (
-            <Spinner className="size-3.5" />
+            <HourglassIcon className="text-brand size-4 shrink-0" />
+          ) : status === "done" ? (
+            <CheckCircle2Icon className="size-4 shrink-0 text-green-600 dark:text-green-400" />
+          ) : status === "stopped" ? (
+            <CircleStopIcon className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <ChevronDownIcon className={cn("size-3.5 transition-transform duration-300", expanded && "rotate-180")} />
+            <AlertTriangleIcon className="text-destructive size-4 shrink-0" />
           )}
-        </span>
-      </button>
+          <span className="shrink-0 font-medium">{title}</span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            {error
+              ? error.message
+              : stop.error
+                ? stop.error.message
+                : stopping
+                  ? "Stopping…"
+                  : status === "running"
+                    ? `${(job?.progress ?? "Starting").replace(/…$/, "")}…`
+                    : status === "error"
+                      ? (job?.error ?? "Failed")
+                      : status === "stopped"
+                        ? `Stopped after ${job ? elapsedText(job) : "a while"}`
+                        : `Done in ${job ? elapsedText(job) : ""}`}
+          </span>
+          <span className="ml-auto flex shrink-0 items-center pl-1 text-muted-foreground">
+            {status === "running" ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <ChevronDownIcon className={cn("size-3.5 transition-transform duration-300", expanded && "rotate-180")} />
+            )}
+          </span>
+        </button>
+        {status === "running" && job && (
+          <button
+            type="button"
+            onClick={() => stop.mutate()}
+            disabled={stopping}
+            aria-label={`Stop ${title}`}
+            title="Stop"
+            className="mx-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:opacity-50"
+          >
+            <SquareIcon className="size-3 fill-current" />
+          </button>
+        )}
+      </div>
       {job?.status === "done" && (
         <Fold open={expanded}>
           <div className="space-y-3 border-t border-dashed border-border/70 px-3 py-3">

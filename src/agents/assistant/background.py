@@ -201,6 +201,8 @@ async def describe_job(job_id: str, config: RunnableConfig) -> str:
         return f"`{job.id}` ({job.workflow}) is still running: {job.progress}."
     if job.status == "error":
         return f"`{job.id}` ({job.workflow}) failed: {job.error}"
+    if job.status == "stopped":
+        return f"`{job.id}` ({job.workflow}) was stopped before it finished."
     return f"`{job.id}` ({job.workflow}) finished.\n\n{job.result or '(no text result)'}"
 
 
@@ -216,6 +218,9 @@ def event_message(job: jobs.Job) -> HumanMessage:
             body = (
                 body[:_EVENT_RESULT_CHARS] + f"\n[... cut; `jobs check {job.id}` shows all of it]"
             )
+    elif job.status == "stopped":
+        outcome = "was stopped by the user before it finished."
+        body = f"It had got to: {job.progress}" if job.progress else ""
     else:
         outcome = "failed:"
         body = job.error or "Unknown error."
