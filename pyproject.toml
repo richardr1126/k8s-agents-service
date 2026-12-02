@@ -43,6 +43,7 @@ dependencies = [
     "langchain-openrouter>=0.2.9",
     "pypdf>=7.1.0",
     "beautifulsoup4 ~=4.15.0",
+    "mcp>=2.3",
 ]
 
 [dependency-groups]

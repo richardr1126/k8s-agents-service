@@ -57,7 +57,7 @@ Planner = Callable[[ToolCallRequest], "Plan | str | None | Awaitable[Plan | str 
 
 def _plan_command(request: ToolCallRequest) -> Plan | str | None:
     try:
-        parsed = get_registry().parse(
+        parsed = get_registry(request.runtime.config).parse(
             str(request.tool_call["args"].get("command") or ""),
             hidden=hidden_skills(request.runtime.config),
         )

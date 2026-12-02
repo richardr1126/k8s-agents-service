@@ -205,9 +205,11 @@ async def sweep() -> list[str]:
 async def _resume(job: Job) -> bool:
     """Restarts a job whose workflow left a graph checkpoint; False if it can't be resumed."""
     from jobs.graphs import saved_run
+    import mcp_skills
     from skills import call_workflow, get_registry
 
-    wf = get_registry().workflows.get(job.workflow)
+    await mcp_skills.refresh(job.user_id)
+    wf = get_registry({"configurable": {"user_id": job.user_id}}).workflows.get(job.workflow)
     run: Run | None = None
     if wf is not None:
         fn = wf.resolve()

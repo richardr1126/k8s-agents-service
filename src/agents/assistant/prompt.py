@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from agents.assistant.focus import focus_index, get_focuses
 from skills import get_registry
@@ -68,8 +69,8 @@ what you have and say what is still running.
 """
 
 
-def build_prompt(*, focus: str | None, subagent: bool, max_tasks: int) -> str:
-    registry = get_registry()
+def build_prompt(*, focus: str | None, subagent: bool, max_tasks: int, config: Any = None) -> str:
+    registry = get_registry(config)
     chosen = get_focuses().get(focus or "")
     focus_text = ""
     if chosen:

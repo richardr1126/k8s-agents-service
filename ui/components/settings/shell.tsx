@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, AudioLines, BookOpen, Gauge, Mail, Shield, Sparkles, User, Users } from "lucide-react";
+import { ArrowLeft, AudioLines, BookOpen, Gauge, Mail, Plug, Shield, Sparkles, User, Users } from "lucide-react";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
@@ -9,12 +9,14 @@ import { AccountSettings } from "@/components/settings/account";
 import { AccessSettings, LimitSettings, ModelSettings, OpenReaderSettings, SettingsProvider } from "@/components/settings/admin-settings";
 import { EmailSettings } from "@/components/settings/admin-email";
 import { SpeechConnection } from "@/components/settings/speech";
+import { McpServers } from "@/components/settings/mcp";
 import { UserAdmin } from "@/components/settings/admin-users";
 import { cn } from "@/lib/utils";
 
 const TABS = [
   { id: "account", label: "Account", icon: User, admin: false },
   { id: "speech", label: "Speech", icon: AudioLines, admin: false },
+  { id: "mcp", label: "MCP servers", icon: Plug, admin: false },
   { id: "access", label: "Access", icon: Shield, admin: true },
   { id: "limits", label: "Run limits", icon: Gauge, admin: true },
   { id: "models", label: "Models", icon: Sparkles, admin: true },
@@ -73,6 +75,7 @@ export function SettingsShell({ isAdmin, emailEnabled }: { isAdmin: boolean; ema
       {tab === "limits" && <LimitSettings />}
       {tab === "models" && <ModelSettings />}
       {tab === "speech" && <SpeechConnection isAdmin={isAdmin} />}
+      {tab === "mcp" && <McpServers />}
       {tab === "openreader" && <OpenReaderSettings />}
       {tab === "email" && <EmailSettings />}
       {tab === "users" && <UserAdmin />}

@@ -16,6 +16,7 @@ from langgraph.types import Command
 from langsmith import Client as LangsmithClient
 from pydantic import BaseModel
 
+import mcp_skills
 from agents import DEFAULT_AGENT, AgentGraph, get_agent, get_all_agent_info
 from agents.assistant import follow_ups
 from agents.assistant.focus import get_focuses
@@ -140,9 +141,12 @@ async def info() -> ServiceMetadata:
 
 
 @router.get("/skills")
-async def skills_catalog() -> list[dict[str, Any]]:
-    """Every skill and its commands, with the icons and card types the chat draws them with."""
-    return get_registry().catalog()
+async def skills_catalog(user_id: str | None = None) -> list[dict[str, Any]]:
+    """Every skill and its commands, with the icons and card types the chat draws them with,
+    including the MCP servers `user_id` connected."""
+    if user_id:
+        await mcp_skills.refresh(user_id)
+    return get_registry({"configurable": {"user_id": user_id}}).catalog()
 
 
 async def _handle_input(user_input: UserInput, agent: AgentGraph) -> tuple[dict[str, Any], UUID]:

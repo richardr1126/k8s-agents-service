@@ -1,4 +1,4 @@
-import { index, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import { user } from "./auth-schema";
 
 export * from "./auth-schema";
@@ -78,3 +78,36 @@ export const openreaderConnections = pgTable("openreader_connections", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+/**
+ * MCP servers a user connected. Each becomes a skill named `name` in the user's chats;
+ * the backend asks /api/internal/mcp/servers for them with fresh access tokens.
+ * Tokens are sealed. A server that needs no sign-in has `auth` "none" and no tokens.
+ */
+export const mcpServers = pgTable(
+  "mcp_servers",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The skill's name: lowercase words joined by `-`. */
+    name: text("name").notNull(),
+    label: text("label").notNull(),
+    url: text("url").notNull(),
+    auth: text("auth").$type<"oauth" | "none">().notNull(),
+    /** For OAuth: the protected resource, its authorization server, and this app's client there. */
+    resource: text("resource"),
+    issuer: text("issuer"),
+    clientId: text("client_id"),
+    scope: text("scope"),
+    accessToken: text("access_token"),
+    accessExpiresAt: timestamp("access_expires_at"),
+    refreshToken: text("refresh_token"),
+    /** Why the server needs connecting again, when it does. */
+    problem: text("problem"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("mcp_servers_user_name_idx").on(table.userId, table.name)],
+);

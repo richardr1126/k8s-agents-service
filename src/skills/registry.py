@@ -31,6 +31,10 @@ typed as just the skill's name. `<skill> --help` shows the skill's doc, and
   give the argument's text, for long text that is awkward to quote.
 The registry is read from disk at startup, so adding or editing a folder is all
 it takes to change what the agent sees.
+
+A user's connected MCP servers add skills of their own (see `mcp_skills`), built in
+code rather than read from disk. `get_registry(config)` merges them in for that
+user's runs.
 """
 
 from __future__ import annotations
@@ -114,6 +118,11 @@ class Workflow:
     args: dict[str, dict[str, Any]]
     model: type[BaseModel] = field(repr=False)
     ui: dict[str, str] = field(default_factory=dict)
+    # A workflow built in code (an MCP tool) carries its function instead of an `impl` path.
+    call: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
+    # The words after the command go to the function as they are, as `argv`, for a tool
+    # that reads its own command line.
+    passthrough: bool = False
 
     @property
     def input_arg(self) -> str | None:
@@ -121,6 +130,8 @@ class Workflow:
         return next((n for n, spec in self.args.items() if spec.get("input")), None)
 
     def resolve(self) -> Callable[..., Any]:
+        if self.call is not None:
+            return self.call
         module_name, _, attr = self.impl.partition(":")
         return getattr(importlib.import_module(module_name), attr)
 
@@ -167,6 +178,15 @@ class Workflow:
 
     def parse(self, argv: list[str], text: str | None = None) -> dict[str, Any]:
         """Validated arguments from command-line words and a heredoc's text; raises CommandError."""
+        if self.passthrough:
+            if text is not None and self.input_arg is None:
+                raise CommandError(f"`{self.id}` doesn't read a heredoc.\n{self.command()}")
+            if not argv:
+                raise CommandError(f"`{self.id}` needs a command; `{self.id} help` lists them.")
+            return {
+                "argv": argv,
+                **({self.input_arg: text} if text is not None and self.input_arg else {}),
+            }
         parser = self.parser()
         usage = parser.format_usage().strip()
         try:
@@ -285,7 +305,7 @@ class Skill:
         return "\n".join(parts).strip() + "\n"
 
 
-def _arg_model(workflow_id: str, args: dict[str, dict[str, Any]], path: Path) -> type[BaseModel]:
+def arg_model(workflow_id: str, args: dict[str, dict[str, Any]], path: Path) -> type[BaseModel]:
     fields: dict[str, Any] = {}
     for name, spec in args.items():
         if not isinstance(spec, dict):
@@ -306,7 +326,8 @@ def _arg_model(workflow_id: str, args: dict[str, dict[str, Any]], path: Path) ->
             fields[name] = (annotation | None, Field(spec.get("default"), **info))
     return create_model(
         f"Args_{re.sub(r'[^A-Za-z0-9]', '_', workflow_id)}",
-        __config__=ConfigDict(extra="forbid"),
+        # MCP tools bring argument names such as `model_speed`.
+        __config__=ConfigDict(extra="forbid", protected_namespaces=()),
         **fields,
     )
 
@@ -402,7 +423,7 @@ def load_skill(path: Path) -> Skill:
             impl=str(spec["impl"]),
             background=background,
             args=args,
-            model=_arg_model(wf_id, args, path),
+            model=arg_model(wf_id, args, path),
             ui=wf_ui,
         )
     return Skill(
@@ -446,15 +467,22 @@ def _terms(text: str) -> set[str]:
 
 
 class SkillRegistry:
-    def __init__(self, root: Path = SKILLS_ROOT) -> None:
+    def __init__(self, root: Path = SKILLS_ROOT, *, skills: dict[str, Skill] | None = None) -> None:
         self.root = root
-        self.skills: dict[str, Skill] = {}
-        for path in sorted(root.glob("*/SKILL.md")):
-            skill = load_skill(path)
-            self.skills[skill.name] = skill
+        if skills is None:
+            skills = {}
+            for path in sorted(root.glob("*/SKILL.md")):
+                skill = load_skill(path)
+                skills[skill.name] = skill
+        self.skills: dict[str, Skill] = skills
         self.workflows: dict[str, Workflow] = {
             wid: wf for skill in self.skills.values() for wid, wf in skill.workflows.items()
         }
+
+    def with_skills(self, extra: dict[str, Skill]) -> SkillRegistry:
+        """This registry plus `extra`; a skill already here keeps its name."""
+        added = {n: s for n, s in extra.items() if n not in self.skills}
+        return SkillRegistry(self.root, skills={**self.skills, **added}) if added else self
 
     def check_impls(self) -> None:
         """Import every workflow's function; raises SkillError naming the first broken one."""
@@ -602,10 +630,26 @@ def hidden_skills(config: Any) -> frozenset[str]:
 
 
 _registry: SkillRegistry | None = None
+_merged: dict[str, tuple[dict[str, Skill], SkillRegistry]] = {}
 
 
-def get_registry() -> SkillRegistry:
+def get_registry(config: Any = None) -> SkillRegistry:
+    """The skills a run can use: the built-in ones, plus the MCP servers its user has
+    connected once `mcp_skills.refresh` has loaded them in this process."""
     global _registry
     if _registry is None:
         _registry = SkillRegistry()
-    return _registry
+    configurable = ((config or {}).get("configurable") or {}) if isinstance(config, dict) else {}
+    user_id = configurable.get("user_id")
+    if not user_id:
+        return _registry
+    from mcp_skills import loaded
+
+    extra = loaded(str(user_id))
+    if not extra:
+        return _registry
+    cached = _merged.get(str(user_id))
+    if cached is None or cached[0] is not extra:
+        cached = (extra, _registry.with_skills(extra))
+        _merged[str(user_id)] = cached
+    return cached[1]

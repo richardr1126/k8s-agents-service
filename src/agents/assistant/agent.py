@@ -30,6 +30,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import InjectedState, ToolNode
 
 import jobs
+import mcp_skills
 from agents.assistant import background as bg
 from agents.assistant.commands import as_stored, for_model, run
 from agents.assistant.focus import get_focuses
@@ -271,6 +272,7 @@ def _model_runnable(
             focus=_configurable(config).get("focus"),
             subagent=subagent,
             max_tasks=settings.ASSISTANT_MAX_SUBAGENTS_PER_TURN,
+            config=config,
         )
         return [
             SystemMessage(
@@ -293,6 +295,7 @@ def _build(model_name: AllModelEnum, *, subagent: bool):
 
     async def acall_model(state: AssistantState, config: RunnableConfig) -> dict:
         messages = list(state["messages"])
+        await mcp_skills.refresh(_configurable(config).get("user_id"))
         ended = [] if subagent else await bg.pending_events(messages, config)
         if not ended and not subagent and bg.awaiting_input(messages):
             return {}  # a follow-up run whose events another run already handled
@@ -305,7 +308,7 @@ def _build(model_name: AllModelEnum, *, subagent: bool):
             model_runnable_without_tools=without_tools,
             compaction_manager=_COMPACTION_MANAGER,
         )
-        as_stored(update.get("messages", []), sub_agents=not subagent)
+        as_stored(update.get("messages", []), sub_agents=not subagent, config=config)
         _type_tasks(update.get("messages", []))
         if ended:
             await jobs.store().mark_notified([job.id for job in ended])

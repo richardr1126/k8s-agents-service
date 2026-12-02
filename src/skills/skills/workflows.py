@@ -9,7 +9,7 @@ from skills.registry import get_registry, hidden_skills
 
 async def search(query: str, ctx: RunnableConfig) -> str:
     hidden = hidden_skills(ctx)
-    found = get_registry().search(query, hidden=hidden)
+    found = get_registry(ctx).search(query, hidden=hidden)
     if not found:
         return f"No skill matches {query!r}. `skills list` shows them all."
     lines = [f"Best matches for {query!r}:"]
@@ -23,4 +23,4 @@ async def search(query: str, ctx: RunnableConfig) -> str:
 
 
 async def listing(ctx: RunnableConfig) -> str:
-    return get_registry().index(hidden=hidden_skills(ctx))
+    return get_registry(ctx).index(hidden=hidden_skills(ctx))

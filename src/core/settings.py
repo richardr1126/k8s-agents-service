@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     # The chat UI, which speaks podcast lines through the user's connected OpenReader
     # (/api/internal/tts, authenticated with AUTH_SECRET).
     UI_URL: str = "https://chat.richardr.dev"
+    # MCP servers users connect in the chat UI become skills (see mcp_skills); the UI
+    # hands out their tokens at /api/internal/mcp/servers.
+    MCP_ENABLED: bool = True
 
     LANGCHAIN_TRACING_V2: bool = False
     LANGCHAIN_PROJECT: str = "default"

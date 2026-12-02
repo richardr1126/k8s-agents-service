@@ -29,6 +29,13 @@
       "when": 1795379738433,
       "tag": "0003_openreader_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796179613195,
+      "tag": "0004_mcp_servers",
+      "breakpoints": true
     }
   ]
 }

@@ -14,6 +14,9 @@ import { getSettings } from "@/lib/settings/store";
  */
 
 export const SCOPES = "audio:generate documents:read offline_access";
+/** What the metadata document lets this app ask for: speech, plus OpenReader's MCP scopes. */
+/** The scopes the metadata document lets this app ask for: OpenReader's, for speech and its MCP server. */
+export const METADATA_SCOPES = "audio:generate documents:read documents:write reader:read reader:control offline_access";
 export const METADATA_PATH = "/oauth/client-metadata.json";
 export const CALLBACK_PATH = "/api/openreader/callback";
 export const STATE_COOKIE = "openreader_oauth";
@@ -79,11 +82,12 @@ export function clientMetadata(env: Record<string, string | undefined> = process
     client_name: new URL(origin).host,
     client_uri: origin,
     logo_uri: `${origin}/android-chrome-192x192.png`,
-    redirect_uris: [redirectUri(env)],
+    // Speech, and the MCP servers users connect (lib/mcp-servers.ts).
+    redirect_uris: [redirectUri(env), `${origin}/api/mcp/callback`],
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
     token_endpoint_auth_method: "none",
-    scope: SCOPES,
+    scope: METADATA_SCOPES,
   };
 }
 
@@ -151,9 +155,8 @@ async function clientIdFor(server: Server): Promise<string> {
     throw new OpenReaderError("This OpenReader doesn't accept new apps; an admin can allow them in its settings.", 503);
   }
   // Only metadata-document clients can show a logo, and the client ID is OpenReader's to assign.
-  const { client_name, client_uri, redirect_uris, grant_types, response_types, token_endpoint_auth_method, scope } =
-    clientMetadata();
-  const metadata = { client_name, client_uri, redirect_uris, grant_types, response_types, token_endpoint_auth_method, scope };
+  const { client_name, client_uri, grant_types, response_types, token_endpoint_auth_method } = clientMetadata();
+  const metadata = { client_name, client_uri, redirect_uris: [redirectUri()], grant_types, response_types, token_endpoint_auth_method, scope: SCOPES };
   const loopback = isLocal(new URL(redirectUri()).hostname);
   const res = await fetch(server.registrationEndpoint, {
     method: "POST",

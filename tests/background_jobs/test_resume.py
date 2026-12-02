@@ -115,7 +115,7 @@ async def test_sweep_resumes_checkpointed_jobs_and_stops_the_rest(
     class Registry:
         workflows = {"papers.podcast": WF()}
 
-    monkeypatch.setattr("skills.get_registry", lambda: Registry())
+    monkeypatch.setattr("skills.get_registry", lambda config=None: Registry())
     ended: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(runner, "_on_end", [lambda job_id, c: ended.append((job_id, c))])
 

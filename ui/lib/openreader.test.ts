@@ -8,15 +8,19 @@ const { clientMetadata, hostsOf, metadataClientId, redirectUri, SCOPES, speechBo
 const PROD = { BASE_URL: "https://chat.richardr.dev" };
 
 describe("client metadata document", () => {
-  test("names its own URL as the client ID and only its own redirect", () => {
+  test("names its own URL as the client ID and only its own redirects", () => {
     const doc = clientMetadata(PROD);
     expect(doc.client_id).toBe("https://chat.richardr.dev/oauth/client-metadata.json");
     expect(doc.client_id).toBe(metadataClientId(PROD));
     expect(doc.client_name).toBe("chat.richardr.dev");
-    expect(doc.redirect_uris).toEqual(["https://chat.richardr.dev/api/openreader/callback"]);
+    expect(doc.redirect_uris).toEqual([
+      "https://chat.richardr.dev/api/openreader/callback",
+      "https://chat.richardr.dev/api/mcp/callback",
+    ]);
     expect(doc.token_endpoint_auth_method).toBe("none");
     expect(doc.grant_types).toEqual(["authorization_code", "refresh_token"]);
-    expect(doc.scope).toBe(SCOPES);
+    // Speech, and what OpenReader's MCP server asks for.
+    expect(doc.scope.split(" ")).toEqual(expect.arrayContaining([...SCOPES.split(" "), "documents:write", "reader:read", "reader:control"]));
     // OpenReader takes a logo only from the client ID's origin.
     expect(new URL(doc.logo_uri).origin).toBe("https://chat.richardr.dev");
   });

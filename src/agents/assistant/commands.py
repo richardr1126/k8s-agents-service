@@ -57,7 +57,7 @@ async def run(
     # Background runs and long inline runs are handled by the ToolNode's job wrapper;
     # this body runs a command inline and explains commands that can't run.
     try:
-        parsed = get_registry().parse(command, hidden=hidden_skills(config))
+        parsed = get_registry(config).parse(command, hidden=hidden_skills(config))
     except CommandHelp as e:
         return str(e), None
     except CommandError as e:
@@ -96,13 +96,13 @@ def as_task(call: Mapping[str, Any]) -> dict[str, Any] | None:
     return {**call, "name": TASK, "args": args}
 
 
-def as_run(call: Mapping[str, Any]) -> dict[str, Any] | None:
+def as_run(call: Mapping[str, Any], config: RunnableConfig | None = None) -> dict[str, Any] | None:
     """A call named after a skill, as the `run` command it meant, or None for any other call.
 
     Some models call a skill as if it were a tool: `github(command="repo list")`.
     """
     name = str(call.get("name") or "")
-    if name in (RUN, TASK) or name not in get_registry().skills:
+    if name in (RUN, TASK) or name not in get_registry(config).skills:
         return None
     args = call.get("args") or {}
     rest = args.get("command") if isinstance(args, dict) else None
@@ -110,13 +110,15 @@ def as_run(call: Mapping[str, Any]) -> dict[str, Any] | None:
     return {**call, "name": RUN, "args": {"command": command}}
 
 
-def as_stored(messages: list[BaseMessage], *, sub_agents: bool = True) -> list[BaseMessage]:
+def as_stored(
+    messages: list[BaseMessage], *, sub_agents: bool = True, config: RunnableConfig | None = None
+) -> list[BaseMessage]:
     """The model's new messages with skills called as tools turned into `run` calls and,
     with `sub_agents`, each `agent` command turned into a `task` call."""
     out: list[BaseMessage] = []
     for message in messages:
         if isinstance(message, AIMessage) and message.tool_calls:
-            calls = [as_run(c) or c for c in message.tool_calls]
+            calls = [as_run(c, config) or c for c in message.tool_calls]
             if sub_agents:
                 calls = [as_task(c) or c for c in calls]
             for call, original in zip(calls, message.tool_calls, strict=True):

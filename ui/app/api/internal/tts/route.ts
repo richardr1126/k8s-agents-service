@@ -1,6 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { fromBackend } from "@/lib/internal-auth";
 import { OpenReaderError, speak, SPEECH_MAX_CHARS } from "@/lib/openreader";
 
 /**
@@ -17,16 +17,8 @@ const bodySchema = z.object({
   user_id: z.string().min(1).max(200),
 });
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.BACKEND_AUTH_TOKEN;
-  if (!token) return process.env.NODE_ENV !== "production"; // local dev runs without one
-  const given = Buffer.from(req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "");
-  const expected = Buffer.from(token);
-  return given.length === expected.length && timingSafeEqual(given, expected);
-}
-
 export async function POST(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!fromBackend(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid body" }, { status: 400 });
   const { text, speaker = 0, user_id } = parsed.data;
