@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2, Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, Badge, Row, Section } from "@/components/settings/parts";
 import { Button } from "@/components/ui/button";
@@ -23,17 +23,21 @@ export function McpServers() {
   const [servers, setServers] = useState<Server[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(
-    () =>
-      api<{ servers: Server[] }>("/api/mcp/servers").then(
-        (r) => {
-          setServers(r.servers);
-          setError(null);
-        },
-        (e: Error) => setError(e.message),
-      ),
-    [],
-  );
+  // Only the latest request counts, so a slow one can't bring back a removed server.
+  const latest = useRef(0);
+  const load = useCallback(() => {
+    const request = ++latest.current;
+    return api<{ servers: Server[] }>("/api/mcp/servers").then(
+      (r) => {
+        if (request !== latest.current) return;
+        setServers(r.servers);
+        setError(null);
+      },
+      (e: Error) => {
+        if (request === latest.current) setError(e.message);
+      },
+    );
+  }, []);
 
   useEffect(() => {
     void load();
@@ -167,15 +171,17 @@ function AddServer({ onAdded }: { onAdded: () => Promise<unknown> }) {
         <Input
           type="url"
           required
+          disabled={busy}
           placeholder="https://example.com/mcp"
           aria-label="Server URL"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
         />
         <Input
+          disabled={busy}
           placeholder="Name (optional)"
           aria-label="Command name"
-          pattern="[a-z][a-z0-9-]{1,29}"
+          pattern="[a-z][a-z0-9\-]{1,29}"
           title="Lowercase letters, digits and dashes"
           value={name}
           onChange={(e) => setName(e.target.value)}

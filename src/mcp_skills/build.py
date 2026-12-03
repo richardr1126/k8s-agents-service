@@ -105,8 +105,10 @@ def _type_of(schema: Any) -> str | None:
     if isinstance(kind, list):
         kinds = [k for k in kind if k != "null"]
         kind = kinds[0] if len(kinds) == 1 else None
-    if kind is None and isinstance(schema.get("enum"), list):
-        kind = "string"
+    enum = schema.get("enum")
+    if kind is None and isinstance(enum, list) and enum:
+        # Other untyped values are given as JSON, so they keep their types.
+        kind = "string" if all(isinstance(v, str) for v in enum) else None
     return kind if isinstance(kind, str) else None
 
 
@@ -146,6 +148,12 @@ def _caller(
 _CLI_WORDS = re.compile(r"\bhelp\b|command[- ]line|subcommands?\b|\bcommands:", re.IGNORECASE)
 
 
+def _cli_meta(tool: types.Tool) -> dict[str, Any]:
+    """A tool's `_meta.cli`, or nothing when it isn't an object."""
+    meta = (tool.meta or {}).get("cli")
+    return meta if isinstance(meta, dict) else {}
+
+
 def _cli_tool(tool: types.Tool) -> tuple[bool, str | None]:
     """Whether a tool reads a command line, and the property that takes its text."""
     schema = tool.input_schema or {}
@@ -161,11 +169,10 @@ def _cli_tool(tool: types.Tool) -> tuple[bool, str | None]:
     if any(n in (schema.get("required") or []) for n in others):
         return False, None
     # A `command` string alone could be SQL or a shell line; a CLI says how to list its commands.
-    cli_meta = (tool.meta or {}).get("cli")
     said = f"{tool.description or ''} {command.get('description') or ''}"
-    if not isinstance(cli_meta, dict) and not _CLI_WORDS.search(said):
+    if not _cli_meta(tool) and not _CLI_WORDS.search(said):
         return False, None
-    meta_input = ((tool.meta or {}).get("cli") or {}).get("input")
+    meta_input = _cli_meta(tool).get("input")
     if isinstance(meta_input, str) and meta_input in others:
         return True, meta_input
     return True, next(iter(others)) if len(others) == 1 else None
@@ -212,7 +219,7 @@ def _cli_commands(
 ) -> list[Workflow]:
     """Workflows for each command a tool lists in `_meta.cli.commands`."""
     skill = st.server.name
-    listed = ((tool.meta or {}).get("cli") or {}).get("commands")
+    listed = _cli_meta(tool).get("commands")
     out: list[Workflow] = []
     for entry in listed if isinstance(listed, list) else []:
         if not isinstance(entry, dict):
@@ -336,9 +343,9 @@ def _schema_tool(st: ServerTools, tool: types.Tool, word: str, call: CallTool) -
     names: dict[str, tuple[str, str]] = {}  # dest -> (property, how to send it)
     texts: list[str] = []
     for prop, raw in (schema.get("properties") or {}).items():
-        spec = _plain(raw)
-        if not spec:
+        if raw is False:  # a schema nothing satisfies
             continue
+        spec = _plain(raw)  # empty when any value will do
         dest = _dest(str(prop))
         n = 2
         while dest in args:  # `maxResults` and `max_results` both: `--max-results-2`
@@ -401,7 +408,8 @@ def build_skill(st: ServerTools, call: CallTool) -> Skill:
     taken: set[str] = set()
     for tool in st.tools:
         is_cli, input_prop = _cli_tool(tool)
-        if is_cli and isinstance(((tool.meta or {}).get("cli") or {}).get("commands"), list):
+        commands = _cli_meta(tool).get("commands")
+        if is_cli and isinstance(commands, list) and commands:
             for wf in _cli_commands(st, tool, input_prop, call, taken):
                 workflows[wf.id] = wf
             continue

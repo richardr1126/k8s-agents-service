@@ -184,6 +184,23 @@ async function authServerMetadata(issuer: string, fetcher: Fetch): Promise<Recor
   return null;
 }
 
+/**
+ * Whether metadata for `resource` speaks for the server at `url` (RFC 9728 section 3.3):
+ * the same URL, or a parent of it on the same origin, as MCP servers often name.
+ * Otherwise a server could have this app ask for a token meant for another service.
+ */
+export function coversResource(resource: string, url: URL): boolean {
+  let named: URL;
+  try {
+    named = new URL(resource);
+  } catch {
+    return false;
+  }
+  if (named.origin !== url.origin || named.hash || (named.search && named.search !== url.search)) return false;
+  const path = named.pathname.replace(/\/+$/, "");
+  return url.pathname.replace(/\/+$/, "") === path || url.pathname.startsWith(`${path}/`);
+}
+
 /** How a server signs in: nothing, or OAuth with the authorization server its metadata names. */
 export async function discover(url: URL, fetcher: Fetch = fetch): Promise<Discovery> {
   fetcher = guarded(fetcher);
@@ -219,13 +236,15 @@ export async function discover(url: URL, fetcher: Fetch = fetch): Promise<Discov
   }
   const issuer = Array.isArray(prm?.authorization_servers) ? str(prm.authorization_servers[0]) : undefined;
   if (!prm || !issuer) throw new McpError("That server needs a sign-in it doesn't describe, so it can't be connected.", 502);
+  const resource = str(prm.resource);
+  if (resource && !coversResource(resource, url)) throw new McpError("That server's sign-in is for a different address, so it can't be connected.", 502);
   const meta = await authServerMetadata(issuer, fetcher);
   if (!meta) throw new McpError("That server's sign-in service can't be found.", 502);
   const supported = Array.isArray(prm.scopes_supported) ? prm.scopes_supported.filter((s): s is string => typeof s === "string") : [];
   return {
     auth: "oauth",
     server: {
-      resource: str(prm.resource) ?? url.toString(),
+      resource: resource ?? url.toString(),
       issuer,
       authorizationEndpoint: str(meta.authorization_endpoint)!,
       tokenEndpoint: str(meta.token_endpoint)!,
@@ -383,7 +402,9 @@ export type ServerView = {
   scope: string | null;
 };
 
-const connected = (row: Row) => row.auth === "none" || Boolean(row.accessToken);
+const unexpired = (row: Row) => Boolean(row.accessExpiresAt && row.accessExpiresAt.getTime() > Date.now());
+
+const connected = (row: Row) => row.auth === "none" || Boolean(row.accessToken && (row.refreshToken || unexpired(row)));
 
 export function view(row: Row): ServerView {
   return { id: row.id, name: row.name, label: row.label, url: row.url, auth: row.auth, connected: connected(row), problem: row.problem, scope: row.scope };
@@ -519,7 +540,7 @@ function refreshOnce(id: string, fetcher: Fetch): Promise<Row> {
 
 export type ServerAccess = { id: string; name: string; label: string; url: string; accessToken: string | null; expiresAt: number | null; connected: boolean };
 
-/** The user's servers with access tokens good for at least a minute, for the backend. */
+/** The user's servers with access tokens, renewed when close to expiry, for the backend. */
 export async function serversWithTokens(userId: string, fetcher: Fetch = fetch): Promise<ServerAccess[]> {
   fetcher = guarded(fetcher);
   const rows = await db.select().from(mcpServers).where(eq(mcpServers.userId, userId)).orderBy(mcpServers.createdAt);
@@ -532,7 +553,7 @@ export async function serversWithTokens(userId: string, fetcher: Fetch = fetch):
         // Leave it out this time; its token may still be refreshed on the next call.
       }
     }
-    const usable = row.auth === "none" || (Boolean(row.accessToken) && fresh(row));
+    const usable = row.auth === "none" || (Boolean(row.accessToken) && unexpired(row));
     out.push({
       id: row.id,
       name: row.name,

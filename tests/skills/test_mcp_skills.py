@@ -295,3 +295,108 @@ async def test_refresh_lists_tools_again_only_when_the_servers_change(monkeypatc
         assert set(mcp_skills.loaded("u1")) == {"alpha", "beta"}
     finally:
         mcp_skills.forget()
+
+
+def _built(*tools: types.Tool):
+    sent: list[dict[str, Any]] = []
+
+    async def call(server_id: str, tool: str, arguments: dict[str, Any]) -> types.CallToolResult:
+        sent.append(arguments)
+        return types.CallToolResult(content=[types.TextContent(type="text", text="ok")])
+
+    server = Server(id="srv-1", name="demo", label="Demo", url="https://demo.test/mcp")
+    skill = build_skill(ServerTools(server=server, tools=list(tools)), call)
+    return SkillRegistry(skills={}).with_skills({"demo": skill}), sent
+
+
+@pytest.mark.asyncio
+async def test_untyped_enums_and_empty_schemas_take_json():
+    registry, sent = _built(
+        types.Tool(
+            name="send",
+            input_schema={
+                "type": "object",
+                "properties": {"level": {"enum": [1, 2]}, "payload": {}},
+                "required": ["payload"],
+            },
+        )
+    )
+    await run(registry, "demo send --level 2 --payload '[1, \"a\"]'")
+    assert sent == [{"level": 2, "payload": [1, "a"]}]
+
+
+@pytest.mark.parametrize("cli", ["v1", {"commands": []}, {"commands": "docs"}])
+@pytest.mark.asyncio
+async def test_a_command_line_tool_with_unusable_listing_takes_its_words(cli):
+    registry, sent = _built(
+        types.Tool(
+            name="shell",
+            description="A command line.",
+            input_schema={
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+            _meta={"cli": cli},
+        )
+    )
+    await run(registry, "demo shell status")
+    assert sent == [{"command": "status"}]
+
+
+@pytest.mark.parametrize(
+    "addresses", [["10.0.0.5"], ["8.8.8.8", "127.0.0.1"], ["::ffff:10.0.0.1"], ["100.64.0.1"], []]
+)
+@pytest.mark.asyncio
+async def test_servers_at_private_addresses_are_not_reached(monkeypatch, addresses):
+    import httpx2
+
+    from mcp_skills import transport
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return addresses
+
+    monkeypatch.setattr(transport, "_resolve", resolve)
+    inner = httpx2.MockTransport(lambda request: pytest.fail("reached"))
+    async with httpx2.AsyncClient(transport=transport.PublicTransport(inner)) as client:
+        with pytest.raises(httpx2.ConnectError, match="public"):
+            await client.get("https://demo.test/mcp")
+        with pytest.raises(httpx2.ConnectError, match="HTTPS"):
+            await client.get("http://demo.test/mcp")
+
+
+@pytest.mark.asyncio
+async def test_the_checked_address_is_the_one_connected_to(monkeypatch):
+    import httpx2
+
+    from mcp_skills import transport
+
+    async def resolve(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    seen: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, text="hi")
+
+    monkeypatch.setattr(transport, "_resolve", resolve)
+    inner = httpx2.MockTransport(answer)
+    async with httpx2.AsyncClient(transport=transport.PublicTransport(inner)) as client:
+        res = await client.post("https://demo.test/mcp", json={"a": 1})
+    assert res.text == "hi" and str(res.url) == "https://demo.test/mcp"
+    assert seen[0].url.host == "93.184.216.34"
+    assert seen[0].headers["host"] == "demo.test"
+    assert seen[0].extensions["sni_hostname"] == "demo.test"
+
+
+def test_local_servers_are_allowed_only_beside_a_local_ui(monkeypatch):
+    from mcp_skills import transport
+
+    for url, local in [
+        ("http://localhost:3000", True),
+        ("https://chat.richardr.dev", False),
+        ("https://localhost.example.com", False),
+    ]:
+        monkeypatch.setattr(transport.settings, "UI_URL", url)
+        assert transport.developing() is local

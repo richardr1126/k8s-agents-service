@@ -25,10 +25,10 @@ import httpx
 import mcp_types as types
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared._httpx_utils import create_mcp_http_client
 
 from core import settings
 from mcp_skills.build import Server, ServerTools, ToolError, build_skill
+from mcp_skills.transport import http_client
 from skills.registry import Skill
 
 __all__ = ["ToolError", "loaded", "refresh", "call_tool", "forget"]
@@ -120,7 +120,7 @@ async def _servers(user_id: str, *, fresh: bool = False) -> dict[str, _Access]:
 
 async def _open(stack: AsyncExitStack, access: _Access) -> Client:
     headers = {"Authorization": f"Bearer {access.token}"} if access.token else None
-    http = create_mcp_http_client(headers=headers)
+    http = http_client(headers)
     await stack.enter_async_context(http)
     transport = streamable_http_client(access.server.url, http_client=http)
     return await stack.enter_async_context(Client(transport))
@@ -206,7 +206,11 @@ async def refresh(user_id: str | None) -> dict[str, Skill]:
             ) -> types.CallToolResult:
                 return await call_tool(_user, server_id, tool, arguments)
 
-            skill = build_skill(result, call)
+            try:
+                skill = build_skill(result, call)
+            except Exception:  # one odd listing doesn't cost the user their other servers
+                logger.exception("MCP server %s has tools that can't be read", access.server.url)
+                continue
             skills[skill.name] = skill
         _skills[user_id] = _Entry(skills, time.time() + SKILLS_TTL, found)
         return skills

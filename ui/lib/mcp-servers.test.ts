@@ -8,7 +8,7 @@ vi.mock("node:dns/promises", () => ({
   lookup: async (host: string) => [{ address: host === "private.example.com" ? "10.1.2.3" : "93.184.216.34", family: 4 }],
 }));
 
-const { checkName, checkTarget, discover, nameFrom, serverUrl, wellKnown } = await import("@/lib/mcp-servers");
+const { checkName, checkTarget, coversResource, discover, nameFrom, serverUrl, wellKnown } = await import("@/lib/mcp-servers");
 
 const PROD = { NODE_ENV: "production" };
 
@@ -68,6 +68,22 @@ describe("names", () => {
 });
 
 describe("discovery", () => {
+  test("metadata must be for the server itself or a parent of it", () => {
+    const at = new URL("https://reader.example.com/api/mcp");
+    for (const ok of ["https://reader.example.com/api/mcp", "https://reader.example.com/api/mcp/", "https://reader.example.com", "https://reader.example.com/api"])
+      expect(coversResource(ok, at), ok).toBe(true);
+    for (const bad of ["https://bank.example.com/api/mcp", "https://reader.example.com/api/mc", "https://reader.example.com/other", "http://reader.example.com/api/mcp", "reader"])
+      expect(coversResource(bad, at), bad).toBe(false);
+  });
+
+  test("metadata for another service is refused", async () => {
+    const fetcher = (async (input: string | URL | Request) =>
+      String(input) === MCP
+        ? new Response("", { status: 401, headers: { "www-authenticate": `Bearer resource_metadata="${PRM}"` } })
+        : Response.json({ resource: "https://bank.example.com", authorization_servers: ["https://bank.example.com"] })) as typeof fetch;
+    await expect(discover(new URL(MCP), fetcher)).rejects.toThrow(/different address/);
+  });
+
   const MCP = "https://reader.example.com/api/mcp";
   const PRM = "https://reader.example.com/.well-known/oauth-protected-resource/api/mcp";
   const AS = "https://reader.example.com/.well-known/oauth-authorization-server/api/auth";
