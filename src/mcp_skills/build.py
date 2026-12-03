@@ -166,7 +166,7 @@ def _cli_tool(tool: types.Tool) -> tuple[bool, str | None]:
     others = {n: p for n, p in props.items() if n != "command"}
     if any(not isinstance(p, dict) or _type_of(p) != "string" for p in others.values()):
         return False, None
-    if any(n in (schema.get("required") or []) for n in others):
+    if len(others) > 1 or any(n in (schema.get("required") or []) for n in others):
         return False, None
     # A `command` string alone could be SQL or a shell line; a CLI says how to list its commands.
     said = f"{tool.description or ''} {command.get('description') or ''}"
@@ -408,10 +408,9 @@ def build_skill(st: ServerTools, call: CallTool) -> Skill:
     taken: set[str] = set()
     for tool in st.tools:
         is_cli, input_prop = _cli_tool(tool)
-        commands = _cli_meta(tool).get("commands")
-        if is_cli and isinstance(commands, list) and commands:
-            for wf in _cli_commands(st, tool, input_prop, call, taken):
-                workflows[wf.id] = wf
+        listed = _cli_commands(st, tool, input_prop, call, taken) if is_cli else []
+        if listed:
+            workflows.update({wf.id: wf for wf in listed})
             continue
         word = tool_word(skill, tool.name) or skill
         wf_id = skill if word == skill else f"{skill} {word}"

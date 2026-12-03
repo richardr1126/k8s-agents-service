@@ -139,8 +139,9 @@ describe("discovery", () => {
     await expect(discover(new URL(MCP), fetcher)).rejects.toThrow(/can't be found/);
   });
 
-  test("a server that answers needs no sign-in, and metadata from another origin is ignored", async () => {
+  test("a server that answers needs no sign-in, and missing metadata is an error", async () => {
     expect(await discover(new URL(MCP), (async () => Response.json({ jsonrpc: "2.0", id: 1, result: {} })) as typeof fetch)).toEqual({ auth: "none" });
+    await expect(discover(new URL(MCP), (async () => new Response("<html>", { headers: { "content-type": "text/html" } })) as typeof fetch)).rejects.toThrow(/isn't an MCP endpoint/);
     const elsewhere = (async (input: string | URL | Request) =>
       String(input) === MCP
         ? new Response("", { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://evil.example/prm"' } })

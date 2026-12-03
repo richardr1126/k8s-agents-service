@@ -47,14 +47,21 @@ class PublicTransport(httpx2.AsyncBaseTransport):
             raise httpx2.ConnectError(f"{host} can't be found", request=request) from e
         if not addresses or not all(_public(a) for a in addresses):
             raise httpx2.ConnectError(f"{host} isn't a public address", request=request)
-        pinned = httpx2.Request(
-            request.method,
-            request.url.copy_with(host=addresses[0]),
-            headers=request.headers,  # keeps the original Host
-            stream=request.stream,
-            extensions={**request.extensions, "sni_hostname": host},
-        )
-        return await self._inner.handle_async_request(pinned)
+        failed: httpx2.TransportError | None = None
+        for address in dict.fromkeys(addresses):
+            pinned = httpx2.Request(
+                request.method,
+                request.url.copy_with(host=address),
+                headers=request.headers,  # keeps the original Host
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": host},
+            )
+            try:
+                return await self._inner.handle_async_request(pinned)
+            except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
+                failed = e  # nothing was sent, so the next address may be tried
+        assert failed is not None
+        raise failed
 
     async def aclose(self) -> None:
         await self._inner.aclose()

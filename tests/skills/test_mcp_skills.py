@@ -325,7 +325,7 @@ async def test_untyped_enums_and_empty_schemas_take_json():
     assert sent == [{"level": 2, "payload": [1, "a"]}]
 
 
-@pytest.mark.parametrize("cli", ["v1", {"commands": []}, {"commands": "docs"}])
+@pytest.mark.parametrize("cli", ["v1", {"commands": []}, {"commands": [{}]}, {"commands": "docs"}])
 @pytest.mark.asyncio
 async def test_a_command_line_tool_with_unusable_listing_takes_its_words(cli):
     registry, sent = _built(
@@ -372,11 +372,13 @@ async def test_the_checked_address_is_the_one_connected_to(monkeypatch):
     from mcp_skills import transport
 
     async def resolve(host: str, port: int) -> list[str]:
-        return ["93.184.216.34"]
+        return ["93.184.216.33", "93.184.216.34"]
 
     seen: list[httpx2.Request] = []
 
     def answer(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host.endswith(".33"):
+            raise httpx2.ConnectError("down")
         seen.append(request)
         return httpx2.Response(200, text="hi")
 

@@ -154,6 +154,8 @@ export type AuthServer = {
   tokenEndpoint: string;
   registrationEndpoint?: string;
   revocationEndpoint?: string;
+  /** Whether it names itself (`iss`) in every authorization response (RFC 9207). */
+  namesIssuer: boolean;
   metadataClients: boolean;
   scopes: string[];
   resourceName?: string;
@@ -201,6 +203,17 @@ export function coversResource(resource: string, url: URL): boolean {
   return url.pathname.replace(/\/+$/, "") === path || url.pathname.startsWith(`${path}/`);
 }
 
+/** Whether a successful answer to `initialize` is one, rather than some web page. */
+async function speaksMcp(res: Response): Promise<boolean> {
+  const type = res.headers.get("content-type") ?? "";
+  if (type.includes("text/event-stream")) {
+    await res.body?.cancel();
+    return true;
+  }
+  const body = (await res.json().catch(() => null)) as { jsonrpc?: unknown; result?: unknown } | null;
+  return body?.jsonrpc === "2.0" && Boolean(body.result);
+}
+
 /** How a server signs in: nothing, or OAuth with the authorization server its metadata names. */
 export async function discover(url: URL, fetcher: Fetch = fetch): Promise<Discovery> {
   fetcher = guarded(fetcher);
@@ -222,17 +235,23 @@ export async function discover(url: URL, fetcher: Fetch = fetch): Promise<Discov
   } catch {
     throw new McpError("That server can't be reached.", 502);
   }
-  if (res.ok) return { auth: "none" };
+  if (res.ok) {
+    if (!(await speaksMcp(res))) throw new McpError("That URL isn't an MCP endpoint.", 502);
+    return { auth: "none" };
+  }
   if (res.status !== 401 && res.status !== 403) throw new McpError(`That server answered ${res.status}; check the URL is its MCP endpoint.`, 502);
 
   const challenge = res.headers.get("www-authenticate") ?? "";
   const named = /resource_metadata="([^"]+)"/i.exec(challenge)?.[1];
   let prm: Record<string, unknown> | null = null;
   for (const candidate of [...(named ? [named] : []), ...wellKnown(url, "oauth-protected-resource")]) {
-    // The metadata must come from the server's own origin.
-    if (new URL(candidate, url).origin !== url.origin) continue;
-    prm = await getJson(new URL(candidate, url).toString(), fetcher);
-    if (prm) break;
+    if (!URL.canParse(candidate, url.toString())) continue;
+    const at = new URL(candidate, url);
+    const body = await getJson(at.toString(), fetcher);
+    // Metadata kept on another origin must say which resource it is for.
+    if (!body || (at.origin !== url.origin && !str(body.resource))) continue;
+    prm = body;
+    break;
   }
   const issuer = Array.isArray(prm?.authorization_servers) ? str(prm.authorization_servers[0]) : undefined;
   if (!prm || !issuer) throw new McpError("That server needs a sign-in it doesn't describe, so it can't be connected.", 502);
@@ -250,6 +269,7 @@ export async function discover(url: URL, fetcher: Fetch = fetch): Promise<Discov
       tokenEndpoint: str(meta.token_endpoint)!,
       registrationEndpoint: str(meta.registration_endpoint),
       revocationEndpoint: str(meta.revocation_endpoint),
+      namesIssuer: meta.authorization_response_iss_parameter_supported === true,
       metadataClients: meta.client_id_metadata_document_supported === true,
       scopes: supported,
       resourceName: str(prm.resource_name),
@@ -288,7 +308,7 @@ async function clientIdFor(server: AuthServer, fetcher: Fetch): Promise<string> 
 }
 
 /** What a connection attempt will save once it succeeds, kept sealed in a cookie until then. */
-type Pending = { state: string; verifier: string; serverId: string; clientId: string; issuer: string; resource: string; userId: string; exp: number };
+type Pending = { namesIssuer: boolean; state: string; verifier: string; serverId: string; clientId: string; issuer: string; resource: string; userId: string; exp: number };
 
 /** Where to send the user to approve a server, and the sealed state the callback checks. */
 export async function beginConnect(userId: string, serverId: string, fetcher: Fetch = fetch): Promise<{ url: string; cookie: string }> {
@@ -304,7 +324,7 @@ export async function beginConnect(userId: string, serverId: string, fetcher: Fe
   const state = b64url(randomBytes(24));
   const verifier = b64url(randomBytes(32));
   const url = new URL(server.authorizationEndpoint);
-  url.search = new URLSearchParams({
+  const query = {
     response_type: "code",
     client_id: clientId,
     redirect_uri: redirectUri(),
@@ -313,8 +333,9 @@ export async function beginConnect(userId: string, serverId: string, fetcher: Fe
     state,
     code_challenge: b64url(createHash("sha256").update(verifier).digest()),
     code_challenge_method: "S256",
-  }).toString();
-  const pending: Pending = { state, verifier, serverId: row.id, clientId, issuer: server.issuer, resource: server.resource, userId, exp: Date.now() + STATE_TTL_MS };
+  };
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  const pending: Pending = { namesIssuer: server.namesIssuer, state, verifier, serverId: row.id, clientId, issuer: server.issuer, resource: server.resource, userId, exp: Date.now() + STATE_TTL_MS };
   return { url: url.toString(), cookie: seal(JSON.stringify(pending), STATE_PURPOSE) };
 }
 
@@ -352,6 +373,9 @@ export async function finishConnect(userId: string, params: URLSearchParams, coo
   if (!pending || pending.exp < Date.now() || pending.userId !== userId || state.length !== pending.state.length || !timingSafeEqual(Buffer.from(state), Buffer.from(pending.state))) {
     throw new McpError("That sign-in link expired or belongs to another session; connect again.");
   }
+  // RFC 9207: an answer from another sign-in service must not reach this one's token endpoint.
+  const iss = params.get("iss");
+  if (iss ? iss !== pending.issuer : pending.namesIssuer) throw new McpError("The answer came from a different sign-in service; connect again.");
   const error = params.get("error");
   if (error) throw new McpError(error === "access_denied" ? "Access wasn't allowed." : params.get("error_description") || error, 400, error);
   const code = params.get("code");
@@ -544,25 +568,26 @@ export type ServerAccess = { id: string; name: string; label: string; url: strin
 export async function serversWithTokens(userId: string, fetcher: Fetch = fetch): Promise<ServerAccess[]> {
   fetcher = guarded(fetcher);
   const rows = await db.select().from(mcpServers).where(eq(mcpServers.userId, userId)).orderBy(mcpServers.createdAt);
-  const out: ServerAccess[] = [];
-  for (let row of rows) {
-    if (row.auth === "oauth" && row.accessToken && !fresh(row)) {
-      try {
-        row = await refreshOnce(row.id, fetcher);
-      } catch {
-        // Leave it out this time; its token may still be refreshed on the next call.
-      }
+  // All at once: a slow sign-in service mustn't hold up the others.
+  return Promise.all(rows.map((row) => access(row, fetcher)));
+}
+
+async function access(row: Row, fetcher: Fetch): Promise<ServerAccess> {
+  if (row.auth === "oauth" && row.accessToken && !fresh(row)) {
+    try {
+      row = await refreshOnce(row.id, fetcher);
+    } catch {
+      // Leave it out this time; its token may still be refreshed on the next call.
     }
-    const usable = row.auth === "none" || (Boolean(row.accessToken) && unexpired(row));
-    out.push({
-      id: row.id,
-      name: row.name,
-      label: row.label,
-      url: row.url,
-      accessToken: row.auth === "oauth" && usable ? unseal(row.accessToken!, TOKEN_PURPOSE) : null,
-      expiresAt: row.auth === "oauth" && usable ? row.accessExpiresAt!.getTime() : null,
-      connected: usable,
-    });
   }
-  return out;
+  const usable = row.auth === "none" || (Boolean(row.accessToken) && unexpired(row));
+  return {
+    id: row.id,
+    name: row.name,
+    label: row.label,
+    url: row.url,
+    accessToken: row.auth === "oauth" && usable ? unseal(row.accessToken!, TOKEN_PURPOSE) : null,
+    expiresAt: row.auth === "oauth" && usable ? row.accessExpiresAt!.getTime() : null,
+    connected: usable,
+  };
 }
