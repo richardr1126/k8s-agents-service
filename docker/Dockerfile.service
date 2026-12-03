@@ -17,6 +17,7 @@ COPY src/schema/ ./schema/
 COPY src/service/ ./service/
 COPY src/jobs/ ./jobs/
 COPY src/skills/ ./skills/
+COPY src/mcp_skills/ ./mcp_skills/
 COPY src/run_service.py .
 
 CMD ["python", "run_service.py"]
