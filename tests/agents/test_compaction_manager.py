@@ -14,6 +14,7 @@ from agents.compaction import (
     Compaction,
     CompactionError,
     CompactionManager,
+    _kept,
     choose_cut,
     context_tokens,
     current,
@@ -348,3 +349,23 @@ async def test_low_step_finalize_without_tools_uses_no_tools_runnable() -> None:
         **args, config=RunnableConfig(configurable={"low_step_guard_enabled": False})
     )
     assert kept is args["response"]
+
+
+def test_a_job_notice_stays_with_the_request_it_arrived_with() -> None:
+    request = HumanMessage(id="h2", content="x" * 4_000)
+    notice = HumanMessage(id="job-event-1", content="job done")
+    step = AIMessage(id="a2", content="", tool_calls=[{"name": "t", "args": {}, "id": "c"}])
+    messages = [
+        HumanMessage(id="h1", content="x" * 4_000),
+        AIMessage(id="a1", content="ok"),
+        request,
+        notice,
+    ]
+    assert choose_cut(messages, 0, 100) == 2
+    messages += [step, ToolMessage(id="t", content="r", tool_call_id="c")]
+    assert _kept(messages, 4)[:2] == [request, notice]
+
+
+def test_a_message_longer_than_a_part_is_clipped() -> None:
+    [part] = transcripts([HumanMessage(content="x" * 20_000)], 8_000)
+    assert len(part) < 8_100

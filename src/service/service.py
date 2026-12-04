@@ -309,7 +309,8 @@ async def revert(input: RevertThreadInput) -> RevertThreadResponse:
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Unknown agent {input.agent_id}")
     try:
-        text = await revert_thread(agent, input.thread_id, input.message_id)
+        async with follow_ups.thread_run(input.thread_id):
+            text = await revert_thread(agent, input.thread_id, input.message_id)
     except RevertError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return RevertThreadResponse(text=text)
@@ -360,7 +361,11 @@ async def compact_thread_now(input: CompactInput) -> ContextResponse:
     except Exception:
         logger.exception("Compacting thread %s failed", input.thread_id)
         raise HTTPException(status_code=502, detail="Couldn't compact the chat. Try again.")
-    return await _with_jobs(context, config)
+    try:
+        return await _with_jobs(context, config)
+    except Exception:
+        logger.exception("Couldn't list the jobs of thread %s", input.thread_id)
+        return context  # the compaction itself is saved
 
 
 @router.post("/title")
@@ -385,6 +390,12 @@ async def delete_thread(input: DeleteThreadInput) -> DeleteThreadResponse:
     _refuse_while_answering_job(input.thread_id)
     _refuse_while_compacting(input.thread_id)
     await live_runs.stop(input.thread_id)
+    # Held so nothing, such as a compaction, writes to the thread once it's gone.
+    async with follow_ups.thread_run(input.thread_id):
+        return await _delete_thread(input)
+
+
+async def _delete_thread(input: DeleteThreadInput) -> DeleteThreadResponse:
     try:
         # Jobs first: a running one is stopped before its thread goes.
         await delete_jobs(thread_id=input.thread_id)

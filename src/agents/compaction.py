@@ -130,13 +130,21 @@ def start_of(messages: list[BaseMessage], compaction: Compaction | None) -> int:
     return 0 if index is None else index + 1
 
 
+def _starts_turn(messages: list[BaseMessage], i: int) -> bool:
+    """A job's notice right after the user's message is part of the same turn."""
+    return isinstance(messages[i], HumanMessage) and not (
+        i and isinstance(messages[i - 1], HumanMessage)
+    )
+
+
 def _kept(messages: list[BaseMessage], start: int) -> list[BaseMessage]:
     """The messages from `start`, with the user's request in front when the cut fell after it."""
     kept = messages[start:]
     if start and not any(isinstance(m, HumanMessage) for m in kept):
-        request = next((m for m in reversed(messages[:start]) if isinstance(m, HumanMessage)), None)
-        if request is not None:
-            return [request, *kept]
+        turn = next((i for i in range(start - 1, -1, -1) if _starts_turn(messages, i)), None)
+        if turn is not None:
+            request = [m for m in messages[turn:start] if isinstance(m, HumanMessage)]
+            return [*request, *kept]
     return kept
 
 
@@ -209,7 +217,7 @@ def choose_cut(
     The earliest user message whose messages onward fit in `keep_tokens`; with none, the
     earliest of the assistant's steps in the last turn that fits, else its last step.
     With `whole_turns`, at least the last turn is always kept whole."""
-    turns = [i for i in range(start, len(messages)) if isinstance(messages[i], HumanMessage)]
+    turns = [i for i in range(start, len(messages)) if _starts_turn(messages, i)]
     size = [0] * (len(messages) + 1)
     for i in range(len(messages) - 1, -1, -1):
         size[i] = size[i + 1] + _chars(messages[i]) // CHARS_PER_TOKEN
@@ -263,11 +271,12 @@ def _render(message: BaseMessage) -> str:
 
 
 def transcripts(messages: list[BaseMessage], limit: int) -> list[str]:
-    """The messages as text, in parts of at most about `limit` characters."""
+    """The messages as text, in parts of at most `limit` characters, or a little over when one is clipped."""
     parts: list[str] = []
     part = ""
     for text in filter(None, map(_render, messages)):
-        if part and len(part) + len(text) > limit:
+        text = _clip(text, limit)
+        if part and len(part) + len(text) + 2 > limit:
             parts.append(part)
             part = ""
         part = f"{part}\n\n{text}" if part else text

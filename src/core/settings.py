@@ -117,10 +117,10 @@ class Settings(BaseSettings):
     AGENT_LOW_STEP_GUARD_ENABLED: bool = True
     # A conversation is compacted at this share of its model's context window, or at the
     # ceiling if that is lower: filling a million-token window would make every call dear.
-    AGENT_COMPACTION_WINDOW_SHARE: float = 0.7
-    AGENT_COMPACTION_MAX_TOKENS: int = 150_000
+    AGENT_COMPACTION_WINDOW_SHARE: float = Field(default=0.7, gt=0, le=1, allow_inf_nan=False)
+    AGENT_COMPACTION_MAX_TOKENS: int = Field(default=150_000, gt=0)
     # For models whose window isn't known.
-    AGENT_DEFAULT_CONTEXT_WINDOW: int = 128_000
+    AGENT_DEFAULT_CONTEXT_WINDOW: int = Field(default=128_000, gt=0)
 
     # Database Configuration
     DATABASE_TYPE: DatabaseType = (
