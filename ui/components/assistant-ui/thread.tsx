@@ -43,6 +43,11 @@ import { useSession } from "@/lib/auth-client";
 import { cn } from "@/lib/utils";
 import agentSuggestions from "./agent-suggestions.json";
 import { modesOf, splitMode } from "@/lib/modes";
+import { literalSlash } from "@/lib/slash";
+import { CompactionsAtEnd, CompactionsBefore, CompactionsDuring } from "@/components/slash/compaction-divider";
+import { SlashPanel } from "@/components/slash/panels";
+import { SlashMenu, useSlashMenu } from "@/components/slash/slash-menu";
+import { useSlashCommands } from "@/components/slash/use-slash-commands";
 import { ConversationSkeleton } from "./loading-skeletons";
 import { MarkdownText } from "./markdown-text";
 import { ReasoningPart } from "./reasoning";
@@ -99,6 +104,7 @@ export const Thread: FC = () => {
         <ThreadBody />
         <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
         <ThreadPrimitive.If empty={false}>
+          <CompactionsAtEnd />
           <div className="min-h-8 shrink-0" />
         </ThreadPrimitive.If>
       </ThreadPrimitive.Viewport>
@@ -220,6 +226,17 @@ const AnsweringBanner: FC = () => {
   );
 };
 
+const CompactingBanner: FC = () => {
+  const { compacting } = useChat();
+  if (!compacting) return null;
+  return (
+    <p className="text-muted-foreground flex items-center gap-2 px-1 text-xs" role="status">
+      <Spinner className="size-3" />
+      Compacting the conversation. You can send a message when it&apos;s done.
+    </p>
+  );
+};
+
 /** Runs left in the tightest window, e.g. "2/3". */
 const UsageCounter: FC = () => {
   const { usage } = useChat();
@@ -242,10 +259,37 @@ const UsageCounter: FC = () => {
 
 const Composer: FC = () => {
   const text = useAuiState((s) => s.composer.text);
-  const { limitMessage, answering } = useChat();
+  const aui = useAui();
+  const { limitMessage, answering, compacting } = useChat();
+  const slash = useSlashCommands();
+  const menu = useSlashMenu(slash);
+  const command = slash.read(text);
   const remaining = MAX_CHARACTERS - text.length;
   const isOverLimit = remaining < 0;
-  const isSendDisabled = Boolean(limitMessage) || answering || isOverLimit || text.trim().length === 0;
+  // App commands aren't messages, so what holds up sending doesn't hold them up.
+  const isSendDisabled =
+    isOverLimit ||
+    text.trim().length === 0 ||
+    (!command && (Boolean(limitMessage) || answering || compacting));
+
+  /** Runs a slash command instead of sending it; false for a message to send. */
+  const runCommand = () => {
+    if (!command || isOverLimit) return false;
+    if (command.known) slash.run(command.parsed);
+    else slash.refuse(command.parsed.name);
+    return true;
+  };
+  const onSubmit = (e: React.FormEvent) => {
+    if (runCommand()) return e.preventDefault();
+    const literal = literalSlash(text);
+    if (literal) aui.composer().setText(literal);
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    menu.inputProps.onKeyDown(e);
+    if (e.defaultPrevented || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    // Here rather than on submit, so commands run during a reply too.
+    if (runCommand()) e.preventDefault();
+  };
 
   return (
     <div className="bg-background relative mx-auto flex w-full max-w-[var(--thread-max-width)] flex-col gap-3 px-[var(--thread-padding-x)] pb-[max(0.75rem,env(safe-area-inset-bottom))] md:pb-4">
@@ -258,15 +302,20 @@ const Composer: FC = () => {
       <InterruptBanner />
       <LimitBanner />
       <AnsweringBanner />
+      <CompactingBanner />
       <ComposerPrimitive.Root
+        onSubmit={onSubmit}
         className={cn(
           "bg-background dark:bg-card relative flex w-full flex-col rounded-xl border shadow-sm transition-[border-color,box-shadow]",
           "focus-within:border-ring focus-within:ring-ring/25 focus-within:ring-[3px]",
           isOverLimit && "border-destructive focus-within:border-destructive focus-within:ring-destructive/20",
         )}
       >
+        <SlashMenu menu={menu} />
         <ComposerPrimitive.Input
-          placeholder="Ask anything…"
+          {...menu.inputProps}
+          onKeyDown={onKeyDown}
+          placeholder="Ask anything, or / for commands"
           className="placeholder:text-muted-foreground max-h-[40dvh] min-h-[3.25rem] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-base outline-none md:text-[15px]"
           rows={1}
           autoFocus={!isTouch()}
@@ -308,6 +357,17 @@ const Composer: FC = () => {
       <p className="text-muted-foreground hidden text-center text-[11px] md:block">
         Answers can be wrong. Check anything important.
       </p>
+      <SlashPanel
+        panel={slash.panel}
+        onClose={() => slash.setPanel(null)}
+        commands={slash.commands}
+        skills={slash.skills}
+        onCompact={() => {
+          slash.setPanel(null);
+          slash.compact("");
+        }}
+        busy={slash.busy}
+      />
     </div>
   );
 };
@@ -463,10 +523,10 @@ const CopyAction: FC = () => (
   </ActionBarPrimitive.Copy>
 );
 
-/** True while a run streams here or the backend answers a job, when history must not change. */
+/** True while a run streams here, the backend answers a job or the conversation is compacted, when history must not change. */
 function useBusy() {
-  const { answering } = useChat();
-  return useAuiState((s) => s.thread.isRunning) || answering;
+  const { answering, compacting } = useChat();
+  return useAuiState((s) => s.thread.isRunning) || answering || compacting;
 }
 
 const RegenerateAction: FC = () => {
@@ -600,8 +660,13 @@ const UserMessage: FC = () => {
   // Select the text, not a parsed object: a selector must return a stable value.
   const text = useAuiState((s) => (s.message.role === "user" ? messageText(s.message.content) : ""));
   const event = jobEventOf(text);
-  if (event) return <JobEventNotice tool={event.tool} failed={event.failed} />;
-  return <UserBubble />;
+  return (
+    <>
+      <CompactionsBefore />
+      {event ? <JobEventNotice tool={event.tool} failed={event.failed} /> : <UserBubble />}
+      <CompactionsDuring />
+    </>
+  );
 };
 
 const UserBubble: FC = () => (

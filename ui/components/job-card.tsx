@@ -73,7 +73,7 @@ async function fetchJob(id: string): Promise<Job> {
   return (await res.json()) as Job;
 }
 
-async function stopJob(id: string): Promise<Job> {
+export async function stopJob(id: string): Promise<Job> {
   const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/stop`, { method: "POST", cache: "no-store" });
   if (!res.ok) throw new Error(res.status === 404 ? "This job is gone." : "Couldn't stop the job.");
   return (await res.json()) as Job;

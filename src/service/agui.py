@@ -286,6 +286,9 @@ async def _run(agent: _Agent, input: RunAgentInput) -> AsyncIterator[str]:
                     # The adapter merges forwardedProps into the graph input; they
                     # are already in the config.
                     "forwarded_props": None,
+                    # The adapter merges the client's copy of the state into the graph's, where
+                    # an old copy would bring back a past compaction or drop a new one.
+                    "state": {},
                     "messages": _guard_inbound(input.messages, state.values.get("messages", [])),
                 }
             )

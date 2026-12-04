@@ -11,7 +11,7 @@ from langgraph.graph import END, MessagesState
 from langgraph.managed import RemainingSteps
 from langgraph.types import Send
 
-from agents.compaction import CompactionManager, build_model_update, prompt_with_compaction_summary
+from agents.compaction import Compaction, CompactionManager, Live
 from service.utils import normalize_messages_for_replay
 
 
@@ -19,8 +19,7 @@ class ToolLoopState(MessagesState, total=False):
     """Base state for agents that iterate over model -> tools -> model loops."""
 
     remaining_steps: RemainingSteps
-    compaction_summary: str
-    compaction_last_anchor_signature: str
+    compactions: list[Compaction]
 
 
 def wrap_tool_loop_model(
@@ -44,7 +43,7 @@ def wrap_tool_loop_model(
             messages = normalize_messages_for_replay(messages)
         if prepare_messages:
             messages = prepare_messages(messages)
-        return [SystemMessage(content=prompt_with_compaction_summary(prompt, state)), *messages]
+        return [SystemMessage(content=prompt), *messages]
 
     preprocessor = RunnableLambda(model_input, name="StateModifier")
     return preprocessor | model_runnable  # type: ignore[return-value]
@@ -58,29 +57,33 @@ async def run_tool_loop_turn(
     model_runnable_with_tools: Any,
     model_runnable_without_tools: Any,
     compaction_manager: CompactionManager,
+    context_window: int | None = None,
+    live: Live | None = None,
 ) -> dict[str, Any]:
-    """Run one model turn with compaction + low-step tool-call policy."""
-    compaction_outcome = await compaction_manager.maybe_compact(
+    """Run one model turn with compaction + low-step tool-call policy.
+
+    `live` describes work still going on, for a model that reads a compacted conversation.
+    """
+    outcome = await compaction_manager.prepare(
         summary_model=summary_model,
-        state=state,
+        state=cast(dict[str, Any], state),
         config=config,
+        context_window=context_window,
+        live=live,
     )
-    invoke_state = cast(ToolLoopState, compaction_outcome.invoke_state)
+    invoke_state = cast(ToolLoopState, outcome.invoke_state)
     response = cast(AIMessage, await model_runnable_with_tools.ainvoke(invoke_state, config))
-    tool_call_resolution = await compaction_manager.resolve_low_step_tool_call(
-        state=state,
-        invoke_state=invoke_state,
+    response = await compaction_manager.resolve_low_step_tool_call(
+        state=cast(dict[str, Any], state),
+        invoke_state=cast(dict[str, Any], invoke_state),
         response=response,
         config=config,
         model_runnable_without_tools=model_runnable_without_tools,
-        updated_summary=compaction_outcome.updated_summary,
-        anchor_signature=compaction_outcome.anchor_signature,
     )
-    return build_model_update(
-        response=tool_call_resolution.response,
-        updated_summary=tool_call_resolution.updated_summary,
-        anchor_signature=tool_call_resolution.anchor_signature,
-    )
+    update: dict[str, Any] = {"messages": [response]}
+    if outcome.compactions is not None:
+        update["compactions"] = outcome.compactions
+    return update
 
 
 def pending_tool_calls(state: ToolLoopState) -> Literal["tools", "done"]:

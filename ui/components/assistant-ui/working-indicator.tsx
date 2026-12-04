@@ -7,6 +7,7 @@ import { useEffect, useState, type FC } from "react";
 import { useRecentChange } from "@/lib/use-recent-change";
 import { activityOf, type Part } from "@/lib/working-activity";
 import { useCatalog } from "@/components/command-view";
+import { useChat } from "@/components/custom-runtime-provider";
 
 /** Filler while nothing more specific is known. The first one always leads. */
 const WORDS = ["Thinking", "Pondering", "Cooking", "Brewing", "Tinkering", "Mulling", "Noodling", "Percolating"];
@@ -58,7 +59,8 @@ export const WorkingIndicator: FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const label = activity ?? WORDS[word];
+  const { autoCompacting } = useChat();
+  const label = autoCompacting ? "Compacting the conversation" : activity ?? WORDS[word];
   const show = !writing && !waiting;
 
   return (

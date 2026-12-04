@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { LiveAgent } from "@/components/runtime/live-agent";
 import { splitMode } from "@/lib/modes";
-import { historyQuery, threadsQuery } from "@/lib/queries";
+import { contextKey, historyQuery, threadsQuery } from "@/lib/queries";
 import type { ThreadRow } from "@/lib/types";
 import { HAD_THREADS_COOKIE } from "@/lib/utils";
 
@@ -28,6 +28,16 @@ async function revertThread(threadId: string, messageId: string): Promise<string
   });
   if (!res.ok) throw new Error(`Could not revert the conversation (HTTP ${res.status})`);
   return ((await res.json()) as { text: string }).text;
+}
+
+async function compactThread(threadId: string, model: string, instructions: string): Promise<void> {
+  const res = await fetch(`/api/threads/${encodeURIComponent(threadId)}/compact`, {
+    method: "POST",
+    body: JSON.stringify({ model, instructions }),
+  });
+  if (res.ok) return;
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  throw new Error(body?.error ?? `Could not compact the conversation (HTTP ${res.status})`);
 }
 
 type RunStatus = { running: boolean; after?: string | null };
@@ -86,6 +96,15 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
   /** Background jobs the backend is answering, by job id, with their thread. */
   const [answeringJobs, setAnsweringJobs] = useState<Record<string, string>>({});
 
+  /** Conversations the user is having compacted now. */
+  const [compactingThreads, setCompactingThreads] = useState<readonly string[]>([]);
+  /** The run streaming here is compacting the conversation before it goes on. */
+  const [autoCompacting, setAutoCompacting] = useState(false);
+
+  const refreshContext = useCallback(
+    (id: string) => void queryClient.invalidateQueries({ queryKey: contextKey(id) }),
+    [queryClient],
+  );
   const refreshThreads = useCallback(
     () => queryClient.invalidateQueries({ queryKey: threadsQuery.queryKey }),
     [queryClient],
@@ -119,7 +138,12 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
         void refreshThreads();
         void queryClient.invalidateQueries({ queryKey: historyQuery(input.threadId).queryKey });
       },
+      onCustomEvent: ({ event }) => {
+        if (event.name === "compaction") setAutoCompacting((event.value as { status?: string } | null)?.status === "started");
+      },
       onRunFinalized: ({ input }) => {
+        setAutoCompacting(false);
+        refreshContext(input.threadId);
         void refreshThreads();
         void queryClient.invalidateQueries({ queryKey: historyQuery(input.threadId).queryKey });
         finalizedRef.current();
@@ -136,7 +160,7 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
       },
     });
     return unsubscribe;
-  }, [agent, refreshThreads, loadHistory, queryClient, onError]);
+  }, [agent, refreshThreads, refreshContext, loadHistory, queryClient, onError]);
 
   const threadList = useMemo<UseAgUiThreadListAdapter>(
     () => ({
@@ -235,10 +259,11 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
       } catch {
         toast.error("Reverted, but the conversation didn't reload. Reopen it to see the change.");
       }
+      refreshContext(origin);
       void refreshThreads();
       return { text, open: open(), synced };
     },
-    [threadId, refreshThreads, loadHistory],
+    [threadId, refreshThreads, refreshContext, loadHistory],
   );
 
   /** Reverts to before the message and puts its text back in the composer. */
@@ -284,6 +309,7 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
   const reloadThread = useCallback(
     (jobThreadId: string) => {
       void queryClient.invalidateQueries({ queryKey: historyQuery(jobThreadId).queryKey });
+      refreshContext(jobThreadId);
       void refreshThreads();
       const thread = runtimeRef.current?.thread;
       if (!thread || threadIdRef.current !== jobThreadId) return;
@@ -298,17 +324,37 @@ export function useAgentRuntime({ defaultAgentId, defaultModelId, models, deprec
         })
         .catch(onError);
     },
-    [queryClient, refreshThreads, loadHistory, onError],
+    [queryClient, refreshThreads, refreshContext, loadHistory, onError],
   );
   // A reply whose stream couldn't be followed again: show it as stored, once it is done.
   useEffect(() => {
     agent.whenLost(reloadThread);
   }, [agent, reloadThread]);
 
+  /** Compacts the open conversation now; sending in it waits until that's done. */
+  const compact = useCallback(
+    async (instructions: string) => {
+      setCompactingThreads((current) => [...current, threadId]);
+      try {
+        await compactThread(threadId, modelId, instructions);
+        await queryClient.invalidateQueries({ queryKey: contextKey(threadId) });
+      } finally {
+        setCompactingThreads((current) => current.filter((id) => id !== threadId));
+        finalizedRef.current();
+      }
+    },
+    [threadId, modelId, queryClient],
+  );
+  const compacting = compactingThreads.includes(threadId);
+
   const booting = boot !== "done";
   const loadingThread = booting || opening !== null;
   return {
     runtime,
+    threadId,
+    compact,
+    compacting,
+    autoCompacting,
     agentId,
     setAgentId,
     modelId,

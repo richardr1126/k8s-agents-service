@@ -2,7 +2,7 @@ import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { historyToThreadMessages } from "@/lib/agui-history";
 import type { Catalog } from "@/lib/commands";
 import type { WindowUsage } from "@/lib/run-limits";
-import type { History, ServiceInfo, ThreadRow } from "@/lib/types";
+import type { History, ServiceInfo, ThreadContext, ThreadRow } from "@/lib/types";
 
 /** Chat data the browser reads. One client per signed-in user, so nothing leaks across a sign-in. */
 export function createQueryClient() {
@@ -74,6 +74,20 @@ export const historyQuery = (threadId: string) =>
     queryFn: async ({ signal }) =>
       historyToThreadMessages(
         await getJson<History>(`/api/threads/${encodeURIComponent(threadId)}`, "the conversation", signal),
+      ),
+  });
+
+export const contextKey = (threadId: string) => ["context", threadId] as const;
+
+/** How full a conversation's context is for a model, where it was compacted, and its running jobs. */
+export const contextQuery = (threadId: string, modelId: string) =>
+  queryOptions({
+    queryKey: [...contextKey(threadId), modelId],
+    queryFn: ({ signal }) =>
+      getJson<ThreadContext>(
+        `/api/threads/${encodeURIComponent(threadId)}/context?model=${encodeURIComponent(modelId)}`,
+        "the conversation's context",
+        signal,
       ),
   });
 

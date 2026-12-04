@@ -34,8 +34,9 @@ import mcp_skills
 from agents.assistant import background as bg
 from agents.assistant.commands import as_stored, for_model, run
 from agents.assistant.focus import get_focuses
+from agents.assistant.live_work import live_work
 from agents.assistant.prompt import build_prompt
-from agents.compaction import CompactionManager, prompt_with_compaction_summary
+from agents.compaction import CompactionManager
 from agents.configurable_model_graph import ConfigurableModelGraph
 from agents.delegation import (
     SubagentError,
@@ -47,7 +48,7 @@ from agents.delegation import (
     thread_transcript,
 )
 from agents.tool_loop import ToolLoopState, run_tool_loop_turn, send_pending_tool_calls
-from core import get_model, settings
+from core import context_window, get_model, settings
 from schema.models import AllModelEnum
 from service.utils import normalize_messages_for_replay
 
@@ -275,9 +276,7 @@ def _model_runnable(
             config=config,
         )
         return [
-            SystemMessage(
-                content=prompt_with_compaction_summary(prompt, cast(dict[str, Any], state))
-            ),
+            SystemMessage(content=prompt),
             *messages,
         ]
 
@@ -289,6 +288,7 @@ def _model_runnable(
 
 def _build(model_name: AllModelEnum, *, subagent: bool):
     model = get_model(model_name)
+    window = context_window(model_name)
     tools = SUBAGENT_TOOLS if subagent else MAIN_TOOLS
     with_tools = _model_runnable(model, MODEL_TOOLS, subagent=subagent, bind_tools=True)
     without_tools = _model_runnable(model, MODEL_TOOLS, subagent=subagent, bind_tools=False)
@@ -307,6 +307,8 @@ def _build(model_name: AllModelEnum, *, subagent: bool):
             model_runnable_with_tools=with_tools,
             model_runnable_without_tools=without_tools,
             compaction_manager=_COMPACTION_MANAGER,
+            context_window=window,
+            live=lambda: live_work(messages, config),
         )
         as_stored(update.get("messages", []), sub_agents=not subagent, config=config)
         _type_tasks(update.get("messages", []))

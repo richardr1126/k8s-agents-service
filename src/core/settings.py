@@ -115,8 +115,12 @@ class Settings(BaseSettings):
     AGENT_MIN_REMAINING_STEPS_FOR_TOOL_CALLS: int = 5
     AGENT_COMPACTION_ENABLED: bool = True
     AGENT_LOW_STEP_GUARD_ENABLED: bool = True
-    AGENT_COMPACTION_TRIGGER_TOKENS: int = 50_000
-    AGENT_COMPACTION_CHAR_TRIGGER_FALLBACK: int = 100_000
+    # A conversation is compacted at this share of its model's context window, or at the
+    # ceiling if that is lower: filling a million-token window would make every call dear.
+    AGENT_COMPACTION_WINDOW_SHARE: float = 0.7
+    AGENT_COMPACTION_MAX_TOKENS: int = 150_000
+    # For models whose window isn't known.
+    AGENT_DEFAULT_CONTEXT_WINDOW: int = 128_000
 
     # Database Configuration
     DATABASE_TYPE: DatabaseType = (

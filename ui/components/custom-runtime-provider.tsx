@@ -14,6 +14,13 @@ import type { ServiceInfo, ThreadRow } from "@/lib/types";
 
 type ChatContextValue = {
   serviceInfo: ServiceInfo;
+  threadId: string;
+  /** Compacts the open conversation, keeping what the instructions ask for; counts as a run. */
+  compact: (instructions: string) => Promise<void>;
+  /** The user is having the open conversation compacted; sending waits. */
+  compacting: boolean;
+  /** The reply streaming here is compacting the conversation before it goes on. */
+  autoCompacting: boolean;
   agentId: string;
   setAgentId: (id: string) => void;
   modelId: string;

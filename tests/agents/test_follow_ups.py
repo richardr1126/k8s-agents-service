@@ -130,6 +130,27 @@ async def test_a_run_that_leaves_the_jobs_pending_is_not_repeated(
     assert len(fake.runs) == 1
 
 
+async def test_jobs_left_by_a_run_that_took_others_get_the_next_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OneAtATime(FakeGraph):
+        async def ainvoke(self, input: Any, config: Any) -> None:
+            self.runs.append(config)
+            ended = await jobs.store().unnotified("u1", "t1")
+            await jobs.store().mark_notified([ended[0].id])
+
+    fake = OneAtATime()
+    monkeypatch.setattr("agents.get_agent", lambda agent_id: fake)
+    async with follow_ups.thread_run("t1"):
+        await jobs.start("a", {}, CONFIG, done)
+        await jobs.start("b", {}, CONFIG, done)
+        for _ in range(50):
+            await asyncio.sleep(0)
+    await settle()
+    assert len(fake.runs) == 2
+    assert not await jobs.store().unnotified("u1", "t1")
+
+
 async def test_an_unknown_model_falls_back_to_the_default(
     graph: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:

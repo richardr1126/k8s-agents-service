@@ -3,7 +3,7 @@ import re
 import warnings
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
@@ -20,6 +20,8 @@ import mcp_skills
 from agents import DEFAULT_AGENT, AgentGraph, get_agent, get_all_agent_info
 from agents.assistant import follow_ups
 from agents.assistant.focus import get_focuses
+from agents.assistant.live_work import running_jobs
+from agents.compaction import CompactionError
 from agents.tools import delete_web_collection
 from core import settings
 from jobs import JobError, delete_jobs, setup_jobs, stop_jobs
@@ -40,11 +42,14 @@ from schema import (
     TitleResponse,
     UserInput,
 )
+from schema.compaction import CompactInput, ContextInput, ContextResponse, RunningJob
+from schema.models import AllModelEnum
 from schema.schema import FocusInfo, SkillInfo
 from schema.subagent import HistoryResponse
 from service import live_runs
 from service.agui import langfuse_callbacks
 from service.agui import router as agui_router
+from service.compaction import compact_thread, describe, graph_for, supports_compaction
 from service.history import build_history
 from service.revert import RevertError, revert_thread
 from service.title import generate_title
@@ -276,8 +281,14 @@ def _refuse_while_answering_job(thread_id: str) -> None:
         )
 
 
+def _refuse_while_compacting(thread_id: str) -> None:
+    if follow_ups.compacting(thread_id):
+        raise HTTPException(status_code=409, detail="This chat is being compacted.")
+
+
 def _refuse_while_following(thread_id: str) -> None:
     _refuse_while_answering_job(thread_id)
+    _refuse_while_compacting(thread_id)
     # A reply still running would land on the reverted or deleted thread.
     if live_runs.running(thread_id):
         raise HTTPException(
@@ -304,6 +315,54 @@ async def revert(input: RevertThreadInput) -> RevertThreadResponse:
     return RevertThreadResponse(text=text)
 
 
+def _thread_context(input: ContextInput) -> tuple[Any, AllModelEnum, RunnableConfig]:
+    try:
+        agent = get_agent(input.agent_id or DEFAULT_AGENT)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Unknown agent {input.agent_id}")
+    # A thread saved with a retired model is read with the default one.
+    name = input.model if input.model in settings.AVAILABLE_MODELS else settings.DEFAULT_MODEL
+    model = cast(AllModelEnum, name)
+    config = RunnableConfig(
+        configurable={"thread_id": input.thread_id, "user_id": input.user_id, "model": model}
+    )
+    return graph_for(agent, model), model, config
+
+
+async def _with_jobs(context: ContextResponse, config: RunnableConfig) -> ContextResponse:
+    found = await running_jobs(config)
+    listed = [
+        RunningJob(id=j.id, workflow=j.workflow, progress=j.progress, agent=j.agent) for j in found
+    ]
+    return context.model_copy(update={"jobs": listed})
+
+
+@router.post("/thread/context")
+async def thread_context(input: ContextInput) -> ContextResponse:
+    """How full the thread's context is, where it was compacted, and its running jobs."""
+    graph, model, config = _thread_context(input)
+    state = await graph.aget_state(config)
+    context = describe(state.values, model, supported=supports_compaction(graph))
+    return await _with_jobs(context, config)
+
+
+@router.post("/thread/compact")
+async def compact_thread_now(input: CompactInput) -> ContextResponse:
+    """Replaces the older part of the thread with a summary, for the model only."""
+    _refuse_while_following(input.thread_id)
+    graph, model, config = _thread_context(input)
+    config["callbacks"] = langfuse_callbacks()
+    try:
+        async with follow_ups.thread_compaction(input.thread_id):
+            context = await compact_thread(graph, config, model, input.instructions)
+    except CompactionError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception:
+        logger.exception("Compacting thread %s failed", input.thread_id)
+        raise HTTPException(status_code=502, detail="Couldn't compact the chat. Try again.")
+    return await _with_jobs(context, config)
+
+
 @router.post("/title")
 async def title(input: TitleInput) -> TitleResponse:
     """Name a conversation from its first message with the small title model."""
@@ -324,6 +383,7 @@ async def delete_thread(input: DeleteThreadInput) -> DeleteThreadResponse:
     their files, and its web search vectors. Frontend should handle UI state cleanup.
     """
     _refuse_while_answering_job(input.thread_id)
+    _refuse_while_compacting(input.thread_id)
     await live_runs.stop(input.thread_id)
     try:
         # Jobs first: a running one is stopped before its thread goes.

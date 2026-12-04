@@ -11,6 +11,32 @@ export type ServiceInfo = {
 
 export type ThreadRow = { id: string; title: string; agentId: string; modelId: string | null; updatedAt: string };
 
+/** A point where the conversation so far was replaced, for the model, by a summary. */
+export type Compaction = {
+  id: string;
+  summary: string;
+  trigger: "auto" | "manual";
+  tokensBefore: number;
+  createdAt: number;
+  /** The user message whose turn it was made in. */
+  turnId: string | null;
+  /** It was made once that turn's reply had ended, rather than before or during it. */
+  afterTurn: boolean;
+};
+
+export type RunningJob = { id: string; workflow: string; progress: string; agent: string | null };
+
+export type ThreadContext = {
+  /** Whether this chat's agent can compact. */
+  supported: boolean;
+  usedTokens: number;
+  /** Where the conversation is compacted by itself. */
+  triggerTokens: number;
+  windowTokens: number;
+  compactions: Compaction[];
+  jobs: RunningJob[];
+};
+
 /** One sub-agent run in a thread, as returned by the backend's POST /history. */
 export type SubagentRun = {
   subagentRunId: string;

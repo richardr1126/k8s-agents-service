@@ -34,6 +34,7 @@ _HOUR = 3600.0
 
 # A lock lives while a run holds it or waits for it.
 _locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+_compacting: set[str] = set()  # threads the user is having compacted
 _following: set[str] = set()  # threads a follow-up holds or is waiting for
 _started: dict[str, deque[float]] = {}  # user id -> when their follow-ups started
 _tasks: set[asyncio.Task[Any]] = set()
@@ -50,6 +51,21 @@ def _lock(thread_id: str) -> asyncio.Lock:
 def busy(thread_id: str) -> bool:
     """True while a follow-up is answering on the thread, or waiting to."""
     return thread_id in _following
+
+
+def compacting(thread_id: str) -> bool:
+    return thread_id in _compacting
+
+
+@asynccontextmanager
+async def thread_compaction(thread_id: str) -> AsyncIterator[None]:
+    """Holds the thread while it's compacted. Jobs that end meanwhile are answered after."""
+    _compacting.add(thread_id)
+    try:
+        async with thread_run(thread_id):
+            yield
+    finally:
+        _compacting.discard(thread_id)
 
 
 @asynccontextmanager
@@ -87,15 +103,16 @@ async def _answer(user_id: str, thread_id: str, configurable: dict[str, Any]) ->
     caught_up = False
     try:
         async with thread_run(thread_id):
-            answered: set[str] = set()
+            before: set[str] = set()
             while True:
                 pending = {job.id for job in await jobs.store().unnotified(user_id, thread_id)}
                 if not pending:
                     caught_up = True
                     break
-                if pending <= answered:
-                    break  # the last run didn't take them; they wait for a message
-                answered |= pending
+                # A run that recorded sub-agent work holds other jobs' events for the next run.
+                if pending == before:
+                    break  # the last run took none of them; they wait for a message
+                before = pending
                 if not _within_cap(user_id, take=True):
                     logger.info("Follow-ups capped for user %s; jobs wait for a message", user_id)
                     break

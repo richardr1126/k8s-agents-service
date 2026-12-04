@@ -82,6 +82,23 @@ def _supported_model_kwargs(model_cls: type, kwargs: dict[str, object]) -> dict[
     return {key: value for key, value in kwargs.items() if key in model_fields}
 
 
+# Windows LangChain's model profiles don't know, or know as larger than OpenRouter's
+# main provider serves.
+_CONTEXT_WINDOWS: dict[AllModelEnum, int] = {
+    OpenRouterModelName.CLAUDE_HAIKU_55: 1_000_000,
+    OpenRouterModelName.GPT_6_LUNA: 1_050_000,
+    OpenRouterModelName.QWEN_38_27B: 262_144,
+}
+
+
+def context_window(model_name: AllModelEnum, /) -> int:
+    """How many tokens the model can read."""
+    if known := _CONTEXT_WINDOWS.get(model_name):
+        return known
+    profile = getattr(get_model(model_name), "profile", None) or {}
+    return int(profile.get("max_input_tokens") or settings.AGENT_DEFAULT_CONTEXT_WINDOW)
+
+
 @cache
 def get_model(model_name: AllModelEnum, /) -> ModelT:
     # NOTE: models with streaming=True will send tokens as they are generated
