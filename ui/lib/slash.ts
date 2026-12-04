@@ -48,11 +48,12 @@ export function literalSlash(text: string): string | null {
   return /^\s*\/\/[a-z]/i.test(text) ? text.trimStart().slice(1) : null;
 }
 
-/** Entries whose name starts with what was typed, then those with a later word that does, then any that hold it. */
+/** An exact match first, then entries whose name starts with what was typed, then those with a later word that does, then any that hold it. */
 export function filterByName<T extends { name: string }>(items: readonly T[], query: string): T[] {
   const q = query.toLowerCase();
   const rank = ({ name }: T) => {
     const n = name.toLowerCase();
+    if (n === q) return -1;
     if (n.startsWith(q)) return 0;
     if (n.split(/[^a-z0-9]+/).some((word) => word.startsWith(q))) return 1;
     return n.includes(q) ? 2 : 3;
@@ -123,6 +124,6 @@ export function exportMarkdown(title: string, messages: readonly ExportMessage[]
 /** 12,345 tokens as "12.3k"; 1,000,000 as "1M". */
 export function formatTokens(n: number): string {
   if (n < 1000) return String(n);
-  const [value, unit] = n < 999_950 ? [n / 1000, "k"] : [n / 1_000_000, "M"];
+  const [value, unit] = n < 999_500 ? [n / 1000, "k"] : [n / 1_000_000, "M"];
   return `${value >= 100 ? Math.round(value) : Number(value.toFixed(1))}${unit}`;
 }

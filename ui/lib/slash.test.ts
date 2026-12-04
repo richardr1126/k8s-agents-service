@@ -21,6 +21,7 @@ it("sends a doubled slash as one", () => {
 it("matches by the start of a name, then of its words, then inside it", () => {
   const items = ["openai/gpt-mini", "google/mini", "mini", "gemini"].map((name) => ({ name }));
   expect(filterByName(items, "mini").map((i) => i.name)).toEqual(["mini", "openai/gpt-mini", "google/mini", "gemini"]);
+  expect(filterByName(COMMANDS, "mode")[0]?.name).toBe("mode");
   expect(filterByName(items, "zzz")).toEqual([]);
 });
 
@@ -58,5 +59,5 @@ it("exports the conversation", () => {
 });
 
 it("shortens token counts", () => {
-  expect([950, 12_345, 150_000, 999_999, 1_048_576].map(formatTokens)).toEqual(["950", "12.3k", "150k", "1M", "1M"]);
+  expect([950, 12_345, 150_000, 999_600, 1_048_576].map(formatTokens)).toEqual(["950", "12.3k", "150k", "1M", "1M"]);
 });
