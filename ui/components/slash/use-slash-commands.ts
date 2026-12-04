@@ -15,10 +15,6 @@ import type { Panel } from "./panels";
 
 const NO_SKILLS: ReturnType<typeof skillCommands> = [];
 
-function textOf(content: readonly { type: string; text?: string }[]) {
-  return content.map((p) => (p.type === "text" ? (p.text ?? "") : "")).join("");
-}
-
 function download(name: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
   const link = Object.assign(document.createElement("a"), { href: url, download: name });
@@ -84,7 +80,7 @@ export function useSlashCommands() {
   /** The user's last message, and whether a job's reply came after it. */
   const lastTurn = () => {
     const users = aui.thread().getState().messages.filter((m) => m.role === "user");
-    const isJob = (m: (typeof users)[number]) => textOf(m.content).startsWith("<job-event");
+    const isJob = (m: (typeof users)[number]) => m.id.startsWith("job-event-");
     const last = users.findLast((m) => !isJob(m));
     return { id: last?.id, jobAfter: users.length > 0 && isJob(users.at(-1)!) };
   };

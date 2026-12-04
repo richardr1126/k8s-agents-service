@@ -101,7 +101,7 @@ export function exportMarkdown(title: string, messages: readonly ExportMessage[]
   let speaker = "";
   for (const message of messages) {
     const parts = message.content.flatMap((part) => {
-      if (part.type === "text" && part.text?.trim()) return [part.text.trim()];
+      if (part.type === "text" && part.text?.trim()) return [part.text.replace(/^(?:[ \t]*\n)+|\s+$/g, "")];
       if (part.type !== "tool-call") return [];
       const command = (part.args as { command?: unknown } | undefined)?.command;
       const call = part.toolName === "run" && typeof command === "string" ? command : (part.toolName ?? "tool");
